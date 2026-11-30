@@ -381,7 +381,9 @@ fn release_actions_delegate_website_publication_to_the_local_script() {
     assert!(build < verify && verify < upload);
     assert!(PUBLISH_SCRIPT.contains("FINISH_PUBLISHED=1"));
     assert!(PUBLISH_SCRIPT.contains("RESUMED_DRAFT=1"));
-    assert!(PUBLISH_SCRIPT.contains("repos/$REPOSITORY/releases?per_page=100"));
+    assert!(PUBLISH_SCRIPT.contains("-X GET -F per_page=100"));
+    assert!(PUBLISH_SCRIPT.contains("--paginate"));
+    assert!(PUBLISH_SCRIPT.contains("--json isDraft,isImmutable,targetCommitish"));
     assert!(PUBLISH_SCRIPT.contains(r#"select(.tag_name == \"$REQUESTED_VERSION\")"#));
     assert!(PUBLISH_SCRIPT.contains("multiple GitHub releases exist for $REQUESTED_VERSION"));
     assert!(PUBLISH_SCRIPT.contains("Resuming draft release $VERSION."));
@@ -414,7 +416,7 @@ fn publication_requires_the_previous_app_to_accept_the_draft() {
         .unwrap();
     let prompt = PUBLISH_SCRIPT.find("release y/n?").unwrap();
     assert!(verify < prompt);
-    assert!(PUBLISH_SCRIPT.contains("gh api \"repos/$REPOSITORY/releases?per_page=30\""));
+    assert!(PUBLISH_SCRIPT.contains("gh api -X GET -F per_page=30 \"repos/$REPOSITORY/releases\""));
     assert!(
         PUBLISH_SCRIPT.contains("tmp=\"$(mktemp -d \"$ROOT/target/av-update-preflight.XXXXXX\")\"")
     );

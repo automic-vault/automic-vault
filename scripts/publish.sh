@@ -495,9 +495,9 @@ check_requested_release() {
   [[ -n "$REQUESTED_VERSION" ]] || return 0
   if ! release_info="$(
     gh api \
-      -H "X-GitHub-Api-Version: 2026-03-10" \
+      -X GET -F per_page=100 \
       --paginate \
-      "repos/$REPOSITORY/releases?per_page=100" \
+      "repos/$REPOSITORY/releases" \
       --jq ".[] | select(.tag_name == \"$REQUESTED_VERSION\") | [.draft, .immutable, .target_commitish, .html_url] | @tsv" \
       2>/dev/null
   )"; then
@@ -692,7 +692,7 @@ verify_draft_update() (
   candidate_dir="$tmp/candidate"
   mkdir "$candidate_dir"
   candidate_dmg="$candidate_dir/Automic-Vault-$version.dmg"
-  gh api "repos/$REPOSITORY/releases?per_page=30" >"$releases_json"
+  gh api -X GET -F per_page=30 "repos/$REPOSITORY/releases" >"$releases_json"
   gh release download "$version" \
     --repo "$REPOSITORY" \
     --pattern "Automic-Vault-$version.dmg" \
@@ -904,10 +904,9 @@ gh release edit "$VERSION" \
   --draft=false \
   --latest
 read -r is_draft is_immutable target_commitish < <(
-  gh api \
-    -H "X-GitHub-Api-Version: 2026-03-10" \
-    "repos/$REPOSITORY/releases/tags/$VERSION" \
-    --jq '[.draft, .immutable, .target_commitish] | @tsv'
+  gh release view "$VERSION" --repo "$REPOSITORY" \
+    --json isDraft,isImmutable,targetCommitish \
+    --jq '[.isDraft, .isImmutable, .targetCommitish] | @tsv'
 )
 if [[ "$is_draft" != "false" || "$is_immutable" != "true" || "$target_commitish" != "$head" ]]; then
   echo "error: published release is not immutable or targets the wrong commit" >&2
