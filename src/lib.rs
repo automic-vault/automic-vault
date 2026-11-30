@@ -14,17 +14,7 @@ pub use cli::{run, run_scanner_terminal, run_terminal};
 pub use gpg::run_git_program;
 
 #[doc(hidden)]
-pub fn approval_service_unavailable_message(service: &std::ffi::CStr) -> &'static str {
-    approval_service::unavailable_message(service)
-}
-
-/// # Safety
-///
-/// `reply` must be a valid XPC object.
-#[doc(hidden)]
-pub unsafe fn approval_service_connection_invalid(reply: *mut std::ffi::c_void) -> bool {
-    unsafe { approval_service::connection_invalid(reply) }
-}
+pub use approval_service::approval_service_transport_error;
 
 pub const MENU_HELPER_CODE_SIGNING_REQUIREMENT: &str = r#"anchor apple generic and certificate leaf[subject.OU] = ZU76A67LGU and identifier "com.automicvault""#;
 
