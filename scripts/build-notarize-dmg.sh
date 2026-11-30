@@ -1,9 +1,16 @@
 #!/bin/sh
+# --- irnbru
+# secrets:
+#   - keyring/apple-notarization/mxcl@me.com
+# ---
 set -eu
 
-: "${APPLE_USERNAME:?error: APPLE_USERNAME is required}"
-: "${APPLE_PASSWORD:?error: APPLE_PASSWORD is required}"
+APPLE_USERNAME=${APPLE_USERNAME:-mxcl@me.com}
 : "${APPLE_TEAM_ID:?error: APPLE_TEAM_ID is required}"
+
+if [ -z "${APPLE_PASSWORD:-}" ]; then
+  APPLE_PASSWORD=$(/opt/bru/bin/keyring get apple-notarization "$APPLE_USERNAME")
+fi
 
 output="$(/usr/bin/xcrun notarytool submit \
   --apple-id "${APPLE_USERNAME}" \

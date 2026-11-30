@@ -77,9 +77,11 @@ if [[ "$release_artifact" -eq 1 ]]; then
     exit 64
   fi
 fi
-if [[ "$notarize" -eq 1 ]]; then
-  : "${APPLE_USERNAME:?error: --notarize requires APPLE_USERNAME}"
-  : "${APPLE_PASSWORD:?error: --notarize requires APPLE_PASSWORD}"
+if [[ "$notarize" -eq 1 && -z ${APPLE_PASSWORD:-} ]]; then
+  [[ -x /opt/bru/bin/keyring && -x /opt/bru/bin/bru ]] || {
+    echo "error: notarization requires IrnBru Keyring or APPLE_PASSWORD" >&2
+    exit 1
+  }
 fi
 if [[ "$release_artifact" -eq 1 ]]; then
   APP_VERSION="$VERSION"
@@ -344,7 +346,11 @@ if [[ "$dmg" -eq 1 ]]; then
   codesign --verify "$DMG"
   rm -rf "$DMG_STAGE"
   if [[ "$notarize" -eq 1 ]]; then
-    "$ROOT/scripts/build-notarize-dmg.sh" "$DMG"
+    if [[ -n ${APPLE_PASSWORD:-} ]]; then
+      "$ROOT/scripts/build-notarize-dmg.sh" "$DMG"
+    else
+      /opt/bru/bin/bru run "$ROOT/scripts/build-notarize-dmg.sh" "$DMG"
+    fi
   fi
 fi
 if [[ "$install" -eq 1 ]]; then
