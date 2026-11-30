@@ -959,7 +959,6 @@ fn xpc_request_with_project_directory(
         static _xpc_type_array: u8;
         static _xpc_type_data: u8;
         static _xpc_type_uint64: u8;
-        static _xpc_error_key_description: *const c_char;
 
         fn xpc_connection_create_mach_service(
             name: *const c_char,
@@ -1083,19 +1082,11 @@ fn xpc_request_with_project_directory(
 
             let result = unsafe {
                 if reply_is_error {
-                    if crate::approval_service_connection_invalid(reply) {
-                        Err(crate::approval_service_unavailable_message(&service).into())
-                    } else {
-                        let error = xpc_dictionary_get_string(reply, _xpc_error_key_description);
-                        let error = if error.is_null() {
-                            "approval XPC connection failed".into()
-                        } else {
-                            std::ffi::CStr::from_ptr(error)
-                                .to_string_lossy()
-                                .into_owned()
-                        };
-                        Err(error)
-                    }
+                    Err(crate::approval_service_transport_error(
+                        reply,
+                        &service,
+                        "approval XPC connection failed",
+                    ))
                 } else if xpc_dictionary_get_bool(reply, b"ok\0".as_ptr().cast()) {
                     if operation == "history-read" {
                         let chunk_result = (|| {

@@ -421,7 +421,6 @@ fn xpc_authorize(request: &AuthorizationRequest) -> Result<(), String> {
 
     unsafe extern "C" {
         static _xpc_type_error: u8;
-        static _xpc_error_key_description: *const c_char;
 
         fn xpc_connection_create_mach_service(
             name: *const c_char,
@@ -536,19 +535,11 @@ fn xpc_authorize(request: &AuthorizationRequest) -> Result<(), String> {
 
     let result = unsafe {
         if xpc_get_type(reply) == std::ptr::addr_of!(_xpc_type_error).cast() {
-            if av::approval_service_connection_invalid(reply) {
-                Err(av::approval_service_unavailable_message(&service).into())
-            } else {
-                let error = xpc_dictionary_get_string(reply, _xpc_error_key_description);
-                let error = if error.is_null() {
-                    "approval XPC connection failed".into()
-                } else {
-                    std::ffi::CStr::from_ptr(error)
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                Err(error)
-            }
+            Err(av::approval_service_transport_error(
+                reply,
+                &service,
+                "approval XPC connection failed",
+            ))
         } else if xpc_dictionary_get_bool(reply, b"ok\0".as_ptr().cast()) {
             Ok(())
         } else {

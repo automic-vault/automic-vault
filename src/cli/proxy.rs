@@ -297,7 +297,6 @@ fn start_session(request: &StartRequest) -> Result<SessionEnvironment, String> {
 
     unsafe extern "C" {
         static _xpc_type_error: u8;
-        static _xpc_error_key_description: *const c_char;
         fn xpc_connection_create_mach_service(
             name: *const c_char,
             targetq: *mut c_void,
@@ -427,17 +426,11 @@ fn start_session(request: &StartRequest) -> Result<SessionEnvironment, String> {
     let result = (|| -> Result<SessionEnvironment, String> {
         unsafe {
             if xpc_get_type(reply) == std::ptr::addr_of!(_xpc_type_error).cast() {
-                if crate::approval_service_connection_invalid(reply) {
-                    Err(crate::approval_service_unavailable_message(service).into())
-                } else {
-                    let value = xpc_dictionary_get_string(reply, _xpc_error_key_description);
-                    let error = if value.is_null() {
-                        "Proxy Session XPC connection failed".into()
-                    } else {
-                        CStr::from_ptr(value).to_string_lossy().into_owned()
-                    };
-                    Err(error)
-                }
+                Err(crate::approval_service_transport_error(
+                    reply,
+                    service,
+                    "Proxy Session XPC connection failed",
+                ))
             } else if !xpc_dictionary_get_bool(reply, b"ok\0".as_ptr().cast()) {
                 Err(get_string(reply, b"error\0").unwrap_or_else(|| "Proxy Session denied".into()))
             } else {

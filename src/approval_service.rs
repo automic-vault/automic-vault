@@ -10,6 +10,12 @@ pub(crate) fn xpc_string(field: &'static [u8], value: &str) -> Result<CString, S
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     static _xpc_error_connection_invalid: u8;
+    static _xpc_error_peer_code_signing_requirement: u8;
+    static _xpc_error_key_description: *const std::ffi::c_char;
+    fn xpc_dictionary_get_string(
+        object: *mut std::ffi::c_void,
+        key: *const std::ffi::c_char,
+    ) -> *const std::ffi::c_char;
     fn xpc_equal(object1: *mut std::ffi::c_void, object2: *mut std::ffi::c_void) -> bool;
 }
 
@@ -25,8 +31,36 @@ pub(crate) unsafe fn connection_invalid(reply: *mut std::ffi::c_void) -> bool {
     }
 }
 
-pub(crate) fn unavailable_message(service: &CStr) -> &'static str {
-    unavailable_message_for_sandbox(sandbox_denies_mach_lookup(service))
+/// # Safety
+///
+/// `reply` must be a live XPC error object.
+pub unsafe fn approval_service_transport_error(
+    reply: *mut std::ffi::c_void,
+    service: &CStr,
+    fallback: &str,
+) -> String {
+    unsafe {
+        if connection_invalid(reply) {
+            return unavailable_message_for_sandbox(sandbox_denies_mach_lookup(service)).into();
+        }
+        if xpc_equal(
+            reply,
+            std::ptr::addr_of!(_xpc_error_peer_code_signing_requirement)
+                .cast_mut()
+                .cast(),
+        ) {
+            return "Peer Forbidden: macOS could not verify the approval service against its code-signing requirement. \
+                    If sandbox policy permits, request permission to retry outside the sandbox. \
+                    If this also fails in a normal terminal, check the Automic Vault installation."
+                .into();
+        }
+        let description = xpc_dictionary_get_string(reply, _xpc_error_key_description);
+        if description.is_null() {
+            fallback.into()
+        } else {
+            CStr::from_ptr(description).to_string_lossy().into_owned()
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -85,6 +119,18 @@ mod tests {
             .cast_mut()
             .cast();
         assert!(unsafe { connection_invalid(error) });
+    }
+
+    #[test]
+    fn explains_xpc_peer_signing_failure() {
+        let reply = std::ptr::addr_of!(_xpc_error_peer_code_signing_requirement)
+            .cast_mut()
+            .cast();
+        let message = unsafe {
+            approval_service_transport_error(reply, c"com.automicvault.av2.approval", "XPC error")
+        };
+        assert!(message.contains("code-signing requirement"), "{message}");
+        assert!(message.contains("sandbox policy permits"), "{message}");
     }
 
     #[test]
