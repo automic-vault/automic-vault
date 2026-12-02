@@ -19,6 +19,8 @@ Automic Vault 加固 macOS 上受支持的 CLI 工具。AV 了解受支持命令
 
 ## 快速开始
 
+需要 macOS 14.4 或更高版本。
+
 下载[最新版本][latest release]，或通过 Homebrew 安装：
 
 ```sh

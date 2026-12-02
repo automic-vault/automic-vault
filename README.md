@@ -29,6 +29,8 @@ a protected credential.
 
 ## Quickstart
 
+Requires macOS 14.4 or later.
+
 Download the [latest release], or install with Homebrew:
 
 ```sh

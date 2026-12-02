@@ -16,7 +16,7 @@ CURRENT_VERSION="$(
     package && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
   ' "$ROOT/Cargo.toml"
 )"
-MACOSX_DEPLOYMENT_TARGET=14.0
+MACOSX_DEPLOYMENT_TARGET=14.4
 export MACOSX_DEPLOYMENT_TARGET
 VERSION="$CURRENT_VERSION"
 while [[ $# -gt 0 ]]; do
