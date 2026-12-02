@@ -291,7 +291,7 @@ fn build_environment(
 #[cfg(target_os = "macos")]
 fn start_session(request: &StartRequest) -> Result<SessionEnvironment, String> {
     use std::ffi::{CStr, CString};
-    use std::os::raw::{c_char, c_int, c_void};
+    use std::os::raw::{c_char, c_void};
 
     type XpcObject = *mut c_void;
 
@@ -308,10 +308,6 @@ fn start_session(request: &StartRequest) -> Result<SessionEnvironment, String> {
             connection: XpcObject,
             message: XpcObject,
         ) -> XpcObject;
-        fn xpc_connection_set_peer_code_signing_requirement(
-            connection: XpcObject,
-            requirement: *const c_char,
-        ) -> c_int;
         fn xpc_dictionary_create_empty() -> XpcObject;
         fn xpc_dictionary_set_bool(object: XpcObject, key: *const c_char, value: bool);
         fn xpc_dictionary_get_bool(object: XpcObject, key: *const c_char) -> bool;
@@ -370,10 +366,7 @@ fn start_session(request: &StartRequest) -> Result<SessionEnvironment, String> {
     if connection.is_null() {
         return Err("failed to create approval XPC connection".into());
     }
-    let requirement = CString::new(crate::MENU_HELPER_CODE_SIGNING_REQUIREMENT).unwrap();
-    if unsafe { xpc_connection_set_peer_code_signing_requirement(connection, requirement.as_ptr()) }
-        != 0
-    {
+    if unsafe { crate::av_require_approval_service(connection) } != 0 {
         unsafe { xpc_release(connection) };
         return Err("failed to pin the Automic Vault app identity".into());
     }

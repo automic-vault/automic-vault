@@ -34,7 +34,12 @@ fn main() {
 
     assert!(
         Command::new("cc")
-            .args(["-fblocks", "-c", "src/cli/xpc_shim.c", "-o"])
+            .args([
+                "-fblocks",
+                "-c",
+                "src/menu-helper/Sources/CApprovalXPC/ApprovalXPC.c",
+                "-o"
+            ])
             .arg(&object)
             .status()
             .unwrap()
@@ -52,7 +57,8 @@ fn main() {
         "failed to archive XPC shim"
     );
 
-    println!("cargo:rerun-if-changed=src/cli/xpc_shim.c");
+    println!("cargo:rerun-if-changed=src/menu-helper/Sources/CApprovalXPC/ApprovalXPC.c");
+    println!("cargo:rerun-if-changed=src/menu-helper/Sources/CApprovalXPC/include/ApprovalXPC.h");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=av_xpc_shim");
     println!("cargo:rustc-link-arg-bin=av-brew-stub=-lav_xpc_shim");

@@ -16,7 +16,12 @@ pub use gpg::run_git_program;
 #[doc(hidden)]
 pub use approval_service::approval_service_transport_error;
 
-pub const MENU_HELPER_CODE_SIGNING_REQUIREMENT: &str = r#"anchor apple generic and certificate leaf[subject.OU] = ZU76A67LGU and identifier "com.automicvault""#;
+unsafe extern "C" {
+    /// # Safety
+    /// `connection` must be a fresh, inactive XPC connection without a peer requirement.
+    #[doc(hidden)]
+    pub fn av_require_approval_service(connection: *mut std::ffi::c_void) -> std::ffi::c_int;
+}
 
 fn test_env_var(name: &str) -> Option<std::ffi::OsString> {
     if !cfg!(debug_assertions) {

@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "AutomicVaultMenubar",
-    platforms: [.macOS("14.0"), .iOS("26.1")],
+    platforms: [.macOS("14.4"), .iOS("26.1")],
     products: [
         .executable(name: "AutomicVaultMenubar", targets: ["MenubarHelper"]),
         .executable(name: "AutomicVaultLauncher", targets: ["LauncherBundleRunner"]),
@@ -36,7 +36,8 @@ let package = Package(
             name: "LauncherBundleRunner",
             linkerSettings: [.linkedFramework("Security")]
         ),
-        .executableTarget(name: "VarlockPluginHelper"),
+        .target(name: "CApprovalXPC"),
+        .executableTarget(name: "VarlockPluginHelper", dependencies: ["CApprovalXPC"]),
         .executableTarget(
             name: "MenubarHelper",
             dependencies: [

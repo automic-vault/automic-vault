@@ -1,13 +1,10 @@
+import CApprovalXPC
 import Foundation
 import XPC
 
 private let approvalService = "com.automicvault.av2.approval"
 private let maximumSecretNames = 64
 private let varlockProtocolVersion: UInt64 = 1
-private let menuHelperRequirement = """
-anchor apple generic and certificate leaf[subject.OU] = ZU76A67LGU and \
-identifier "com.automicvault"
-"""
 
 private func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("Automic Vault Varlock plugin: \(message)\n".utf8))
@@ -63,9 +60,7 @@ else {
 guard let cwd = canonicalWorkingDirectory() else { fail("working directory is unavailable") }
 
 let connection = xpc_connection_create_mach_service(approvalService, nil, 0)
-guard xpc_connection_set_peer_code_signing_requirement(
-    connection, menuHelperRequirement
-) == 0 else {
+guard av_require_approval_service(connection) == 0 else {
     fail("could not verify Automic Vault")
 }
 xpc_connection_set_event_handler(connection) { _ in }

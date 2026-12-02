@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MARKER: &str = "AUTOMIC_VAULT_BREW_STUB_V22";
+const MARKER: &str = "AUTOMIC_VAULT_BREW_STUB_V23";
 const TARGET: &str = "/opt/homebrew/bin/brew";
 const PREFIX: &str = "/opt/homebrew";
 const SHELLENV_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -415,7 +415,7 @@ where
 
 #[cfg(target_os = "macos")]
 fn xpc_authorize(request: &AuthorizationRequest) -> Result<(), String> {
-    use std::os::raw::{c_char, c_int, c_void};
+    use std::os::raw::{c_char, c_void};
 
     type XpcObject = *mut c_void;
 
@@ -444,10 +444,6 @@ fn xpc_authorize(request: &AuthorizationRequest) -> Result<(), String> {
         fn xpc_string_create(string: *const c_char) -> XpcObject;
         fn xpc_get_type(object: XpcObject) -> *const c_void;
         fn xpc_release(object: XpcObject);
-        fn xpc_connection_set_peer_code_signing_requirement(
-            connection: XpcObject,
-            requirement: *const c_char,
-        ) -> c_int;
         fn av_xpc_connection_set_empty_event_handler(connection: XpcObject);
     }
 
@@ -481,11 +477,7 @@ fn xpc_authorize(request: &AuthorizationRequest) -> Result<(), String> {
         return Err("failed to create approval XPC connection".into());
     }
 
-    let menu_requirement = CString::new(av::MENU_HELPER_CODE_SIGNING_REQUIREMENT).unwrap();
-    if unsafe {
-        xpc_connection_set_peer_code_signing_requirement(connection, menu_requirement.as_ptr())
-    } != 0
-    {
+    if unsafe { av::av_require_approval_service(connection) } != 0 {
         unsafe { xpc_release(connection) };
         return Err("failed to configure approval XPC signing requirement".into());
     }

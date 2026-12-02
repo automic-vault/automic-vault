@@ -41,7 +41,7 @@
   <key>AVUpdatePreflightVersion</key>
   <integer>1</integer>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>14.4</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>

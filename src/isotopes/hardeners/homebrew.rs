@@ -23,9 +23,7 @@ const UNHARDEN_PRIVILEGE_MODE: super::PrivilegeMode = super::PrivilegeMode::Root
 const BREW_USER_UID_FILE: &str = "var/automic/user-uid";
 const LEGACY_CASK_USER_UID_FILE: &str = "var/automic/cask-user-uid";
 const STUB_MARKER_PREFIX: &[u8] = b"AUTOMIC_VAULT_BREW_STUB_V";
-#[cfg(test)]
-const STUB_MARKER: &[u8] = b"AUTOMIC_VAULT_BREW_STUB_V21";
-const STUB_VERSION: u32 = 22;
+const STUB_VERSION: u32 = 23;
 const ID_RANGE: std::ops::RangeInclusive<u32> = 550..=599;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1520,7 +1518,7 @@ mod tests {
     fn detects_stub_marker_owner_group_and_mode() {
         let _guard = crate::global_test_env_lock().lock().unwrap();
         let path = temp_path("brew-stub-detect");
-        fs::write(&path, STUB_MARKER).unwrap();
+        fs::write(&path, format!("AUTOMIC_VAULT_BREW_STUB_V{STUB_VERSION}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o6755)).unwrap();
         unsafe {
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_STUB", &path);
@@ -1574,14 +1572,22 @@ mod tests {
     fn stub_version_determines_when_an_upgrade_is_required() {
         let path = temp_path("brew-stub-version");
 
-        fs::write(&path, [STUB_MARKER, b" different build"].concat()).unwrap();
+        fs::write(
+            &path,
+            format!("AUTOMIC_VAULT_BREW_STUB_V{STUB_VERSION} different build"),
+        )
+        .unwrap();
         assert!(stub_is_current(&path));
 
         fs::write(&path, b"AUTOMIC_VAULT_BREW_STUB_V0 old").unwrap();
         assert!(is_managed_stub_file(&path));
         assert!(!stub_is_current(&path));
 
-        fs::write(&path, b"AUTOMIC_VAULT_BREW_STUB_V21 future").unwrap();
+        fs::write(
+            &path,
+            format!("AUTOMIC_VAULT_BREW_STUB_V{} future", STUB_VERSION + 1),
+        )
+        .unwrap();
         assert!(stub_is_current(&path));
 
         for invalid in [
@@ -1674,7 +1680,7 @@ mod tests {
         let source = dir.join("av-brew-stub");
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, "").unwrap();
-        fs::write(&source, STUB_MARKER).unwrap();
+        fs::write(&source, format!("AUTOMIC_VAULT_BREW_STUB_V{STUB_VERSION}")).unwrap();
         unsafe {
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_TARGET", &target);
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_STUB_SOURCE", &source);
@@ -1745,7 +1751,7 @@ mod tests {
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::create_dir_all(prefix.join("var/automic")).unwrap();
         fs::write(&target, "brew").unwrap();
-        fs::write(&stub, STUB_MARKER).unwrap();
+        fs::write(&stub, format!("AUTOMIC_VAULT_BREW_STUB_V{STUB_VERSION}")).unwrap();
         fs::write(prefix.join(BREW_USER_UID_FILE), "501\n").unwrap();
         unsafe {
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_PREFIX", &prefix);
@@ -1797,7 +1803,7 @@ mod tests {
         let stub = prefix.join("usr-local-brew");
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, "brew").unwrap();
-        fs::write(&stub, STUB_MARKER).unwrap();
+        fs::write(&stub, format!("AUTOMIC_VAULT_BREW_STUB_V{STUB_VERSION}")).unwrap();
         unsafe {
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_PREFIX", &prefix);
             std::env::set_var("AUTOMIC_VAULT_TEST_BREW_TARGET", &target);

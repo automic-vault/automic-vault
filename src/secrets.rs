@@ -950,7 +950,7 @@ fn xpc_request_with_project_directory(
     project_directory: Option<&str>,
 ) -> Result<XpcReply, String> {
     use std::ffi::CString;
-    use std::os::raw::{c_char, c_int, c_void};
+    use std::os::raw::{c_char, c_void};
 
     type XpcObject = *mut c_void;
 
@@ -988,10 +988,6 @@ fn xpc_request_with_project_directory(
         fn xpc_array_get_string(array: XpcObject, index: usize) -> *const c_char;
         fn xpc_get_type(object: XpcObject) -> *const c_void;
         fn xpc_release(object: XpcObject);
-        fn xpc_connection_set_peer_code_signing_requirement(
-            connection: XpcObject,
-            requirement: *const c_char,
-        ) -> c_int;
         fn av_xpc_connection_set_empty_event_handler(connection: XpcObject);
     }
 
@@ -1011,11 +1007,7 @@ fn xpc_request_with_project_directory(
         return Err("failed to create approval XPC connection".into());
     }
 
-    let menu_requirement = CString::new(crate::MENU_HELPER_CODE_SIGNING_REQUIREMENT).unwrap();
-    let requirement_status = unsafe {
-        xpc_connection_set_peer_code_signing_requirement(connection, menu_requirement.as_ptr())
-    };
-    if requirement_status != 0 {
+    if unsafe { crate::av_require_approval_service(connection) } != 0 {
         unsafe { xpc_release(connection) };
         return Err("failed to configure approval XPC signing requirement".into());
     }

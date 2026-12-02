@@ -25,6 +25,9 @@ availability fails closed and does not enable another Approval surface.
 
 Unknown operation risk requires Approval. Missing or invalid identity, integrity, request data, Secret matching, or required record persistence denies the request. No failure path grants broader access.
 
+Gate Clients authenticate the approval service before activating their XPC
+connection, as specified in [ADR 0086](adr/0086-approval-service-peer-identity.md).
+
 ### Authority stays narrow
 
 Policies bind a Gate and Verified Launcher. Approval binds one complete request and process. Blessings bind exact script contents and a complete declaration.

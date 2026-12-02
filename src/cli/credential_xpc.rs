@@ -8,7 +8,7 @@ pub(super) fn xpc_request(
     operation: &str,
     configure: impl FnOnce(XpcObject) -> Result<(), String>,
 ) -> Result<String, String> {
-    use std::ffi::{c_char, c_int, c_void};
+    use std::ffi::{c_char, c_void};
     unsafe extern "C" {
         static _xpc_type_error: u8;
         fn xpc_connection_create_mach_service(
@@ -27,10 +27,6 @@ pub(super) fn xpc_request(
         fn xpc_dictionary_get_string(object: XpcObject, key: *const c_char) -> *const c_char;
         fn xpc_get_type(object: XpcObject) -> *const c_void;
         fn xpc_release(object: XpcObject);
-        fn xpc_connection_set_peer_code_signing_requirement(
-            connection: XpcObject,
-            requirement: *const c_char,
-        ) -> c_int;
         fn av_xpc_connection_set_empty_event_handler(connection: XpcObject);
     }
     let service = c"com.automicvault.av2.approval";
@@ -39,10 +35,7 @@ pub(super) fn xpc_request(
     if connection.is_null() {
         return Err("failed to create approval XPC connection".into());
     }
-    let requirement = CString::new(crate::MENU_HELPER_CODE_SIGNING_REQUIREMENT).unwrap();
-    if unsafe { xpc_connection_set_peer_code_signing_requirement(connection, requirement.as_ptr()) }
-        != 0
-    {
+    if unsafe { crate::av_require_approval_service(connection) } != 0 {
         unsafe { xpc_release(connection) };
         return Err("failed to configure approval XPC signing requirement".into());
     }

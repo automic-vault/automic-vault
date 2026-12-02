@@ -20,7 +20,7 @@ URLs directly to the latest GitHub release asset. Third-party Actions, the Rust
 toolchain, `create-dmg`, and the Syft SBOM generator are pinned.
 
 Publishing requires Tart with `tart exec` support. Before publication, the
-script boots a disposable clone of a pinned Cirrus Labs macOS 14 Sonoma image,
+script boots a disposable clone of a pinned Cirrus Labs macOS Sonoma image (14.4 or later),
 mounts the verified draft DMG read-only, and requires the app to stay running
 for five seconds. The VM has no clipboard or audio sharing, outbound IPv4 is
 blocked, and the clone is deleted after the check.
@@ -132,7 +132,7 @@ The script prints Codex's selected version and release notes, updates the Cargo
 version metadata and any required internal revisions, pushes the resulting
 release commit, then dispatches that exact release-branch commit. It waits for the
 workflow, verifies that the result is a draft targeting that commit, checks the
-updater against the draft, and launches the draft app in macOS 14. Only then
+updater against the draft, and launches the draft app on macOS Sonoma 14.4 or later. Only then
 does it print the draft URL and ask `release y/n?`. Answering `y` publishes the
 draft, verifies that GitHub made it immutable, then updates and pushes the local
 Homebrew tap. Answering anything else leaves the draft unpublished. Draft

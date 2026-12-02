@@ -612,8 +612,8 @@ verify_macos_14_launch() (
   done
 
   product_version="$(tart exec "$vm" /usr/bin/sw_vers -productVersion)"
-  if [[ "$product_version" != 14.* ]]; then
-    echo "error: pinned Tart VM runs macOS $product_version, not macOS 14" >&2
+  if [[ ! "$product_version" =~ ^14\.([0-9]+)(\.[0-9]+)?$ ]] || ((10#${BASH_REMATCH[1]} < 4)); then
+    echo "error: pinned Tart VM runs macOS $product_version, expected Sonoma 14.4 or later" >&2
     exit 1
   fi
 
