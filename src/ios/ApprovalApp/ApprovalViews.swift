@@ -241,6 +241,7 @@ struct ApprovalRootView: View {
             }
             .multilineTextAlignment(.center)
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle)
             .controlSize(.large)
             .frame(maxWidth: 520)
             .padding()
