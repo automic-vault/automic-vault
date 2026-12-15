@@ -45,15 +45,19 @@ func validationBoundsBurstsAndDiscardsDisconnectedPeers(processors: Int, workers
     #expect(secondFinished.wait(timeout: .now()) == .success)
 }
 
-@Test func validationRunsAtUserInitiatedPriorityForBlockedClients() {
+@Test(.timeLimit(.minutes(1)))
+func validationRunsAtUserInitiatedPriorityForBlockedClients() async throws {
     let queue = ApprovalValidationQueue()
-    let finished = DispatchSemaphore(value: 0)
+    // Suspend the test while the utility caller waits for a turn on a busy runner.
+    let (priorities, result) = AsyncStream.makeStream(of: qos_class_t.self)
     DispatchQueue.global(qos: .utility).async {
         let accepted = queue.submit(peer: UUID()) {
-            #expect(qos_class_self() == QOS_CLASS_USER_INITIATED)
-            finished.signal()
+            result.yield(qos_class_self())
+            result.finish()
         }
-        #expect(accepted)
+        if !accepted { result.finish() }
     }
-    #expect(finished.wait(timeout: .now() + 10) == .success)
+    let observed = await priorities.first { _ in true }
+    let priority = try #require(observed, "Expected the queue to accept and run the validation request")
+    #expect(priority == QOS_CLASS_USER_INITIATED)
 }
