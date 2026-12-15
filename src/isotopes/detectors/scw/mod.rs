@@ -35,10 +35,11 @@ fn inspect(path: &Path) -> Option<Finding> {
     let mut config = Zeroizing::new(Vec::new());
     file.take(1024 * 1024).read_to_end(&mut config).ok()?;
     // A bounded read may end partway through a multibyte character.
-    if !config
-        .split(|byte| *byte == b'\n')
-        .any(|line| std::str::from_utf8(line).is_ok_and(contains_secret))
-    {
+    let prefix = match std::str::from_utf8(&config) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&config[..error.valid_up_to()]).ok()?,
+    };
+    if !contains_secret(prefix) {
         return None;
     }
     Some(Finding {

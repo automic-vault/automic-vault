@@ -357,7 +357,7 @@ fn scw_scans_inactive_profiles_and_custom_paths_without_printing_keys() {
         )
         .unwrap();
     }
-    let mut boundary = String::from("secret_key: synthetic-private-key\n#");
+    let mut boundary = String::from("secret_key: synthetic-private-key #");
     boundary.push_str(&"x".repeat(1024 * 1024 - 1 - boundary.len()));
     boundary.push('é');
     fs::write(&custom, boundary).unwrap();
