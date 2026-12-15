@@ -357,6 +357,10 @@ fn scw_scans_inactive_profiles_and_custom_paths_without_printing_keys() {
         )
         .unwrap();
     }
+    let mut boundary = String::from("secret_key: synthetic-private-key\n#");
+    boundary.push_str(&"x".repeat(1024 * 1024 - 1 - boundary.len()));
+    boundary.push('é');
+    fs::write(&custom, boundary).unwrap();
     for override_path in [&custom, &default] {
         let output = Command::new(env!("CARGO_BIN_EXE_av"))
             .args(["scan", "--json", "--detector", "scw"])

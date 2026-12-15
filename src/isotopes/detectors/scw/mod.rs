@@ -32,9 +32,13 @@ fn inspect(path: &Path) -> Option<Finding> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let mut config = Zeroizing::new(String::new());
-    file.take(1024 * 1024).read_to_string(&mut config).ok()?;
-    if !contains_secret(&config) {
+    let mut config = Zeroizing::new(Vec::new());
+    file.take(1024 * 1024).read_to_end(&mut config).ok()?;
+    // A bounded read may end partway through a multibyte character.
+    if !config
+        .split(|byte| *byte == b'\n')
+        .any(|line| std::str::from_utf8(line).is_ok_and(contains_secret))
+    {
         return None;
     }
     Some(Finding {
