@@ -88,6 +88,39 @@ public func liveExecutableCodeIdentity(pid: pid_t, executableURL: URL) -> Data? 
     return diskHash == liveHash ? liveHash : nil
 }
 
+/// Signing information for an app whose main executable is the running process, without rehashing that executable.
+/// Nil means unproven, not invalid: the caller must then perform full static validation.
+public func liveAppBundleSigningInformation(pid: pid_t, appURL: URL) -> [CFString: Any]? {
+    var before = AVProcessIdentity()
+    guard av_process_identity(pid, &before), before.pidversion > 0,
+          let live = liveProcessSigningInformation(pid: pid)?.information,
+          // Some runtime exceptions let a process read damaged signed pages, so live evidence is not enough.
+          launcherRuntimeProtection(signingInformation: live).allowsSecretGateAccess,
+          let liveHash = live[kSecCodeInfoUnique] as? Data
+    else { return nil }
+    var code: SecStaticCode?
+    // The same strict checks as validateAppBundleMainExecutable, except for executable pages,
+    // whose integrity macOS enforces for the live process.
+    let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSDoNotValidateResources | kSecCSDoNotValidateExecutable)
+    var info: CFDictionary?
+    guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &code) == errSecSuccess, let code,
+          SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess,
+          SecCodeCopySigningInformation(
+              code, SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation), &info
+          ) == errSecSuccess,
+          let information = info as? [CFString: Any],
+          // Disk metadata grants no authority: its hash must match the validated live code.
+          information[kSecCodeInfoUnique] as? Data == liveHash,
+          liveProcessSigningInformation(pid: pid)?.information[kSecCodeInfoUnique] as? Data == liveHash
+    else { return nil }
+    var after = AVProcessIdentity()
+    guard av_process_identity(pid, &after), before.pid == after.pid,
+          before.pidversion == after.pidversion, before.start_usec == after.start_usec,
+          before.euid == after.euid, before.audit_session_id == after.audit_session_id
+    else { return nil }
+    return information
+}
+
 private func withExecutableCode<T>(at url: URL, offset: Int64, _ body: (SecStaticCode) -> T?) -> T? {
     let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
     guard descriptor >= 0 else { return nil }

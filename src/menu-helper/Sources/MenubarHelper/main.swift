@@ -13140,7 +13140,9 @@ private func launcherIdentities(
     guard processSigningInspectionAllowed(status: signingStatus(pid), path: path) else { return [] }
     let launchers: [LauncherIdentity]
     if let signing = liveSigning(pid) {
-        launchers = launcherIdentities(pid: pid, path: path, signing: signing)
+        launchers = launcherIdentities(pid: pid, path: path, signing: signing, appSigning: {
+            liveAppSigningInfo(url: $0, pid: pid) ?? staticSigningInfo(url: $0)
+        })
     } else {
         // A failed standalone live check cannot be repaired by inspecting its path.
         guard !appBundleURLs(containing: path).isEmpty,
@@ -13524,12 +13526,21 @@ private func staticSigningInfo(url: URL) -> StaticSigningInfo? {
     return staticSigningInfo(staticCode)
 }
 
+private func liveAppSigningInfo(url: URL, pid: pid_t) -> StaticSigningInfo? {
+    liveAppBundleSigningInformation(pid: pid, appURL: url).flatMap { staticSigningInfo($0) }
+}
+
 private func staticSigningInfo(_ staticCode: SecStaticCode) -> StaticSigningInfo? {
     var info: CFDictionary?
     let flags = SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation)
     guard SecCodeCopySigningInformation(staticCode, flags, &info) == errSecSuccess,
-          let dictionary = info as? [CFString: Any],
-          let requirementValue = dictionary[kSecCodeInfoDesignatedRequirement],
+          let dictionary = info as? [CFString: Any]
+    else { return nil }
+    return staticSigningInfo(dictionary)
+}
+
+private func staticSigningInfo(_ dictionary: [CFString: Any]) -> StaticSigningInfo? {
+    guard let requirementValue = dictionary[kSecCodeInfoDesignatedRequirement],
           ((dictionary[kSecCodeInfoFlags] as? NSNumber)?.uint32Value ?? 0) & secCodeSignatureAdHoc == 0
     else {
         return nil

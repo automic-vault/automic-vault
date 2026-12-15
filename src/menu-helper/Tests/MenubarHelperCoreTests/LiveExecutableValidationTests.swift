@@ -52,7 +52,7 @@ private struct LiveValidationFixture {
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: main)
                 try Self.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--identifier", "com.automicvault.live-validation.helper"] + signingArguments + [executable.path])
             }
-            try Self.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", app.path])
+            try Self.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"] + (helper ? [] : signingArguments) + [app.path])
             if hardLink {
                 let alias = root.appendingPathComponent(".links/hash")
                 try FileManager.default.createDirectory(at: alias.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -320,4 +320,105 @@ func liveStandaloneSigningPreservesRuntimeExceptions(entitlement: String) throws
     try #require(response == "0" || response == "")
     #expect(liveProcessSigningInformation(pid: fixture.process.processIdentifier) == nil)
     #expect(fixture.identity() == nil)
+}
+
+private func bundleIdentity(_ fixture: LiveValidationFixture) -> Data? {
+    liveAppBundleSigningInformation(pid: fixture.process.processIdentifier, appURL: fixture.app)?[kSecCodeInfoUnique] as? Data
+}
+
+@Test func liveAppBundleMatchesFullStaticSigningInformation() throws {
+    let fixture = try LiveValidationFixture()
+    defer { fixture.cleanup() }
+    var disk: SecStaticCode?
+    try #require(SecStaticCodeCreateWithPath(fixture.app as CFURL, [], &disk) == errSecSuccess)
+    let code = try #require(disk)
+    try #require(validateAppBundleMainExecutable(code) == errSecSuccess)
+    var info: CFDictionary?
+    let flags = SecCSFlags(rawValue: kSecCSSigningInformation | kSecCSRequirementInformation)
+    try #require(SecCodeCopySigningInformation(code, flags, &info) == errSecSuccess)
+    let expected = try #require(info) as NSDictionary
+    let actual = try #require(liveAppBundleSigningInformation(pid: fixture.process.processIdentifier, appURL: fixture.app)) as NSDictionary
+    for key in [kSecCodeInfoUnique, kSecCodeInfoIdentifier, kSecCodeInfoTeamIdentifier,
+                kSecCodeInfoFlags, kSecCodeInfoDesignatedRequirement] {
+        #expect(NSDictionary(dictionary: [key as String: actual[key] ?? NSNull()])
+            .isEqual(to: [key as String: expected[key] ?? NSNull()]))
+    }
+}
+
+@Test func liveAppBundleRejectsAnotherAppReplacementAndExit() throws {
+    let fixture = try LiveValidationFixture()
+    let other = try LiveValidationFixture(entitlements: ["com.apple.security.cs.allow-jit": true])
+    defer { fixture.cleanup(); other.cleanup() }
+    let original = try #require(bundleIdentity(fixture))
+    #expect(liveAppBundleSigningInformation(pid: fixture.process.processIdentifier, appURL: other.app) == nil)
+    let saved = fixture.root.appendingPathComponent("Original.app")
+    try FileManager.default.moveItem(at: fixture.app, to: saved)
+    try FileManager.default.copyItem(at: other.app, to: fixture.app)
+    #expect(bundleIdentity(fixture) == nil)
+    try FileManager.default.removeItem(at: fixture.app)
+    try FileManager.default.moveItem(at: saved, to: fixture.app)
+    #expect(bundleIdentity(fixture) == original)
+    fixture.process.terminate()
+    fixture.process.waitUntilExit()
+    #expect(bundleIdentity(fixture) == nil)
+}
+
+@Test func liveAppBundleRejectsNestedHelperProcess() throws {
+    let fixture = try LiveValidationFixture(helper: true)
+    defer { fixture.cleanup() }
+    try #require(fixture.identity() != nil)
+    #expect(bundleIdentity(fixture) == nil)
+}
+
+@Test func liveAppBundleRejectsChangedSignedMetadata() throws {
+    let fixture = try LiveValidationFixture()
+    defer { fixture.cleanup() }
+    try #require(bundleIdentity(fixture) != nil)
+    try Data("corrupt".utf8).write(to: fixture.app.appendingPathComponent("Contents/Info.plist"))
+    #expect(bundleIdentity(fixture) == nil)
+}
+
+@Test(arguments: [
+    "com.apple.security.cs.disable-executable-page-protection",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.get-task-allow",
+])
+func liveAppBundleRequiresFullValidationForUnsafeRuntime(entitlement: String) throws {
+    let fixture = try LiveValidationFixture(entitlements: [entitlement: true])
+    defer { fixture.cleanup() }
+    // The process itself validates, so only its runtime posture can reject it.
+    try #require(fixture.identity() != nil)
+    #expect(bundleIdentity(fixture) == nil)
+}
+
+@Test(arguments: [
+    [:],
+    // Coding agents with a JavaScript runtime ship these; none may weaken signed-page enforcement.
+    ["com.apple.security.cs.allow-jit": true,
+     "com.apple.security.cs.allow-unsigned-executable-memory": true,
+     "com.apple.security.cs.disable-library-validation": true],
+])
+func liveAppBundleReliesOnKernelForUnreadPageIntegrity(entitlements: [String: Bool]) throws {
+    let fixture = try LiveValidationFixture(entitlements: entitlements)
+    defer { fixture.cleanup() }
+    let original = try #require(bundleIdentity(fixture))
+    let live = try #require(liveProcessSigningInformation(pid: fixture.process.processIdentifier))
+    #expect(launcherRuntimeProtection(signingInformation: live.information)
+        == (entitlements.isEmpty ? .hardened : .hardenedWithLibraryValidationDisabled))
+    let bytes = try Data(contentsOf: fixture.executable)
+    let marker = try #require(bytes.range(of: Data("AV_LIVE_VALIDATION_PAYLOAD".utf8)))
+    let file = try FileHandle(forWritingTo: fixture.executable)
+    try file.seek(toOffset: UInt64(marker.lowerBound + 24 * 1024 * 1024))
+    try file.write(contentsOf: Data([255]))
+    try file.close()
+    #expect(bundleIdentity(fixture) == original)
+    try fixture.input.fileHandleForWriting.write(contentsOf: Data("t".utf8))
+    let response = try fixture.response()
+    // A cached original page is safe too; the modified byte must never be readable.
+    if response == "0" { return }
+    try #require(response == "", "Modified signed page became readable: \(response)")
+    fixture.process.waitUntilExit()
+    #expect(fixture.process.terminationReason == .uncaughtSignal)
+    #expect(fixture.process.terminationStatus == SIGKILL)
+    #expect(bundleIdentity(fixture) == nil)
 }

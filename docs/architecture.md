@@ -541,6 +541,15 @@ association checks run concurrently and both finish before resolution returns.
 All validation and final process-identity checks remain mandatory; no result is
 reused across checkpoints. See [ADR 0069](adr/0069-parallel-nested-launcher-validation.md).
 
+When the process being identified is itself the app's declared main executable,
+Automic Vault proves the app from fresh live validation of that process, matched
+by CDHash to the app's signature metadata, instead of hashing the executable
+again. This needs an eligible Hardened Runtime posture and an unchanged process
+execution, and it is repeated at every checkpoint. Anything it cannot prove gets
+full static validation. It shares the unread-page and inactive-architecture
+limits of live helper validation. See
+[ADR 0087](adr/0087-live-app-launcher-validation.md).
+
 Unrelated app resources are not Launcher Identity evidence and are not scanned.
 If targeted resource validation is unavailable, Automic Vault falls back to
 complete bundle validation. Other bundle-contained executables do not inherit

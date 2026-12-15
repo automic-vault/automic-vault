@@ -250,7 +250,10 @@ History or telemetry.
 The designated requirement stored when the user establishes trust and revalidated for each request. A path, display name, process identifier, or icon is metadata, not identity.
 
 For an ordinary app Launcher, integrity validation covers the app's signed main
-executable and the exact executable representing the Launcher. Other resources
+executable and the exact executable representing the Launcher. When that main
+executable is the running Launcher process, live validation of the process and a
+match to the app's signed code identity may establish this without hashing every
+byte on disk. See [ADR 0087](adr/0087-live-app-launcher-validation.md). Other resources
 in the app bundle are outside the Launcher Identity and are not evidence for or
 against it. If targeted resource validation is unavailable, Automic Vault
 validates the complete bundle. Launcher Bundles retain their separately defined
