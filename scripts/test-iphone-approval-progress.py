@@ -23,7 +23,7 @@ assert views.index("else if !model.pending.isEmpty") < views.index("model.isStar
 assert views.index("model.isStarting || subscription.state == .loading") < views.index("else if model.state == .setup")
 history_visibility = views[views.index("    private var showsActivity:"):
                            views.index("    @ViewBuilder\n    private func destination")]
-history_visibility = history_visibility.replace("private var", "var")
+history_visibility = history_visibility.replace("private var", "var").replace("private enum", "enum")
 assert 'guard let relay, let deviceToken, await updateNotificationSettings()' in source
 assert '.onChange(of: scenePhase)' in views
 # Exercise the actual notification navigation reset from another tab/deep route.
@@ -142,10 +142,10 @@ METHODS
 }
 @MainActor struct HistoryVisibility {
     let model: Model
-    let subscription = Subscription()
+    var subscription = Subscription()
     struct Subscription {
-        enum State { case active, loading }
-        let state = State.active
+        enum State { case active, inactive, loading }
+        var state = State.active
     }
 HISTORY_VISIBILITY
 }
@@ -175,6 +175,12 @@ NAVIGATION_RESET
             await permissions.refreshNotificationSettings()
             assert(permissions.notificationsAreOff)
             assert(permissions.notificationAuthorizationStatus == status)
+            var view = HistoryVisibility(model: permissions)
+            assert(view.notificationRecovery == (status == .notDetermined ? .request : .settings))
+            view.subscription.state = .inactive
+            assert(view.notificationRecovery == nil)
+            view.subscription.state = .loading
+            assert(view.notificationRecovery == nil)
             assert(UIApplication.shared.registrations == 0)
         }
         var permissionConnects = 0
@@ -183,6 +189,7 @@ NAVIGATION_RESET
             center.status = status
             await permissions.refreshNotificationSettings()
             assert(!permissions.notificationsAreOff)
+            assert(HistoryVisibility(model: permissions).notificationRecovery == nil)
         }
         assert(permissionConnects == 2)
         assert(UIApplication.shared.registrations == 2)
@@ -191,6 +198,7 @@ NAVIGATION_RESET
         await permissions.refreshNotificationSettings()
         assert(permissions.notificationsAreOff) // Relay health does not hide disabled alerts.
         assert(permissionConnects == 2)
+        assert(HistoryVisibility(model: permissions).notificationRecovery == .settings)
         center.status = .denied
         await permissions.refreshNotificationSettings()
         assert(permissions.notificationsAreOff)

@@ -17,6 +17,7 @@ struct ApprovalRootView: View {
     @Bindable var subscription: ApprovalSubscription
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @State private var showingNotificationWarning = false
     @State private var selectedTab = ApprovalTab.requests
     @State private var path: [ApprovalRoute] = []
     @State private var showingSubscription = false
@@ -31,6 +32,7 @@ struct ApprovalRootView: View {
             Tab("Settings", systemImage: "gear", value: ApprovalTab.settings) {
                 NavigationStack {
                     ApprovalSettingsView(model: model, subscription: subscription)
+                        .toolbar { notificationWarning }
                         .navigationDestination(for: ApprovalRoute.self) { route in
                             destination(for: route)
                         }
@@ -62,6 +64,7 @@ struct ApprovalRootView: View {
         .onChange(of: subscription.state) { _, state in
             guard state == .active, showingSubscription else { return }
             showingSubscription = false
+            guard notificationRecovery != .settings else { return }
             Task { await model.enable() }
         }
         .onChange(of: model.pending.count, initial: true) { _, count in
@@ -78,25 +81,37 @@ struct ApprovalRootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refreshNotificationSettings() } }
         }
-        .safeAreaInset(edge: .bottom) {
-            if model.notificationsAreOff {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Notifications are off", systemImage: "exclamationmark.triangle.fill")
-                        .font(.headline)
-                    Text("Approval requests may only appear when you open Automic Vault.")
-                        .font(.callout)
-                    if model.notificationAuthorizationStatus == .notDetermined {
-                        Button("Enable Notifications") { Task { await model.enable() } }
-                    } else {
-                        Button("Open Notification Settings") {
-                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                        }
-                    }
+        .alert("Notifications are off", isPresented: $showingNotificationWarning) {
+            notificationAction
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Approval requests may only appear when you open Automic Vault.")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var notificationWarning: some ToolbarContent {
+        if notificationRecovery != nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Notifications are off", systemImage: "bell.slash.fill") {
+                    showingNotificationWarning = true
                 }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.bar)
+                .tint(.orange)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var notificationAction: some View {
+        switch notificationRecovery {
+        case .settings:
+            Button("Open Notification Settings") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+            }
+        case .request:
+            Button("Enable Notifications") { Task { await model.enable() } }
+        case nil:
+            EmptyView()
         }
     }
 
@@ -121,6 +136,7 @@ struct ApprovalRootView: View {
                     ApprovalActivityView(model: model)
                 }
             }
+            .toolbar { notificationWarning }
             .navigationTitle(model.notificationReviewTicket != nil ? "Approval" : showsActivity ? "Request History" : "Approvals")
             .navigationDestination(for: ApprovalRoute.self) { route in
                 destination(for: route)
@@ -170,6 +186,13 @@ struct ApprovalRootView: View {
         )
     }
 
+    private enum NotificationRecovery { case request, settings }
+
+    private var notificationRecovery: NotificationRecovery? {
+        guard subscription.state == .active, model.notificationsAreOff else { return nil }
+        return model.notificationAuthorizationStatus == .notDetermined ? .request : .settings
+    }
+
     @ViewBuilder
     private func destination(for route: ApprovalRoute) -> some View {
         switch route {
@@ -191,20 +214,41 @@ struct ApprovalRootView: View {
     }
 
     private var setup: some View {
-        ContentUnavailableView {
-            Label("Approve Away from Your Mac", systemImage: "iphone.and.arrow.forward")
-        } description: {
-            Text("Use this device for every human Approval on an enrolled Mac. iCloud Keychain and notifications are required.")
-        } actions: {
-            Button("Enable iPhone Approval") {
-                if subscription.state == .active {
-                    Task { await model.enable() }
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "iphone.and.arrow.forward")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("Approve Away from Your Mac")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("Use this device for every human Approval on an enrolled Mac. iCloud Keychain and notifications are required.")
+                    .foregroundStyle(.secondary)
+                if notificationRecovery != nil {
+                    Label("Notifications are off", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline)
+                    notificationAction
                 } else {
-                    showingSubscription = true
+                    Button("Enable iPhone Approval") {
+                        if subscription.state == .active {
+                            Task { await model.enable() }
+                        } else {
+                            showingSubscription = true
+                        }
+                    }
                 }
             }
-                .buttonStyle(.borderedProminent)
+            .multilineTextAlignment(.center)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle)
+            .controlSize(.large)
+            .frame(maxWidth: 520)
+            .padding()
+            .frame(maxWidth: .infinity)
         }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var list: some View {
