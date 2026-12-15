@@ -123,6 +123,7 @@ mod runpodctl;
 mod rust;
 mod s3cmd;
 mod sbt;
+mod scw;
 mod secretlint;
 mod sentry_cli;
 mod shodan;
@@ -368,6 +369,7 @@ const DETECTORS: &[Detector] = &[
     detector!(rust),
     detector!(s3cmd),
     detector!(sbt),
+    detector!(scw),
     detector!(secretlint::persisted_report, "secretlint-persisted-report"),
     detector!(secretlint::shell_history, "secretlint-shell-history"),
     detector!(sentry_cli),
@@ -630,7 +632,7 @@ mod tests {
 
     #[test]
     fn scan_runs_every_registered_isotope() {
-        assert_eq!(DETECTORS.len(), 160);
+        assert_eq!(DETECTORS.len(), 161);
     }
 
     #[test]
