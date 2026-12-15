@@ -4923,7 +4923,11 @@ private final class ApprovalServer: @unchecked Sendable {
                     reason: "Secret source preview unavailable: \(error.localizedDescription)",
                     launcher: launcher
                 ))
-                reply(peer, to: message, ok: false, error: "Secret source preview unavailable")
+                if case SecretValueCustodyError.inventoryUnavailable(let status) = error {
+                    reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
+                } else {
+                    reply(peer, to: message, ok: false, error: "Secret source preview unavailable")
+                }
                 return
             }
         }
@@ -4944,7 +4948,7 @@ private final class ApprovalServer: @unchecked Sendable {
                     reason: "Stored Secret names are unavailable: \(status)",
                     launcher: launcher
                 ))
-                reply(peer, to: message, ok: false, error: "stored Secret names are unavailable: \(status)")
+                reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
                 return
             }
         }
@@ -7198,7 +7202,7 @@ private final class ApprovalServer: @unchecked Sendable {
         switch loadStoredSecretsResult(directAccessRules: directAccessRules) {
         case .success(let loaded): storedSecrets = loaded
         case .failure(let status):
-            reply(peer, to: message, ok: false, error: SecretValueCustodyError.inventoryUnavailable(status).localizedDescription)
+            reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
             return
         }
         let storedSecret = storedSecrets.first { $0.account == key }

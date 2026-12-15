@@ -777,6 +777,10 @@ Access Rules and Blessings, applies to all Values of that exact Secret Name. A
 Launcher with authority for a Secret may choose a working directory and thereby
 choose among its Values.
 
+Secret management requires When Unlocked Keychain access and complete inventory,
+including when all Secrets allow locked use. See
+[ADR 0087](adr/0087-secret-management-availability.md).
+
 Availability, synchronization, and renaming apply to every Value of a Secret. Multi-item
 mutations persist a forward-repair journal before changing Value items. The app
 resumes an interrupted operation, and affected Secret Names remain unavailable

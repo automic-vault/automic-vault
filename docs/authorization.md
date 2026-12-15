@@ -151,14 +151,17 @@ The Secret Gate still verifies and authorizes every operation; policy may allow
 a recognized read without prompting, and a request that needs Approval goes to
 an eligible iPhone. The Mac and originating process must keep running.
 
-Unlock the Mac for login or credential changes that fail with Keychain error
-`-25308`. Saving Secrets requires a complete inventory, which may be unavailable
-while locked even when a particular Secret allows use while locked. Some app
+Unlock the Mac to list Secret Names, preview sources, save, rename, delete or
+change Secret settings. These operations require When Unlocked Keychain access
+and a complete inventory, even if every Secret is Available While Locked. This
+also applies when saving your first Secret or approving a change on your iPhone.
+
+If you receive Keychain error `-25308`, unlock the Mac and retry. Some app
 versions also report an unavailable GitHub Secret as an "invalid token"; retry
 while unlocked before treating this as an expired or revoked GitHub token. The
 same error can appear on an unlocked Mac when the Keychain's key material is
 unavailable; quitting and reopening Automic Vault, or logging out and back in,
-restores it. Approval may already have been recorded in Authorization History
+may restore access. Approval may already have been recorded in Authorization History
 even though the Secret was not stored.
 
 See the canonical [Secret Availability](domain-language.md#secret-availability)

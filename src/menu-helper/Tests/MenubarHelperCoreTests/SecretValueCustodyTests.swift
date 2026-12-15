@@ -306,3 +306,44 @@ func unavailableSecretExplainsAvailabilitySetting(error: SecretValueCustodyError
     #expect(message.contains("(-25300)"))
     #expect(message.contains("could not be found"))
 }
+
+@Test func managementRequiresUnlockBeforeReadingEvenAnEmptyInventory() {
+    for status in [errSecInteractionNotAllowed, errSecDecode, errSecNotAvailable] {
+        let result = managementInventory(availability: status) {
+            Issue.record("Locked management must not inspect the inventory")
+            return .success([])
+        }
+        guard case .failure(let failure) = result else { Issue.record("Expected denial"); return }
+        #expect(failure == status)
+    }
+    let result = managementInventory(availability: errSecSuccess) { .failure(errSecInteractionNotAllowed) }
+    guard case .failure(let failure) = result else { Issue.record("Expected complete inventory failure"); return }
+    #expect(failure == errSecInteractionNotAllowed)
+}
+
+@Test func managementMarkerRequiresFreshDataEvenAfterConcurrentCreation() {
+    for added in [errSecSuccess, errSecDuplicateItem] {
+        for verified in [errSecSuccess, errSecInteractionNotAllowed, errSecItemNotFound] {
+            var reads = [errSecItemNotFound, verified]
+            let status = checkManagementMarker(read: { reads.removeFirst() }, create: { added })
+            #expect(status == (verified == errSecItemNotFound ? errSecDecode : verified))
+            #expect(reads.isEmpty)
+        }
+    }
+    let locked = checkManagementMarker(read: { errSecInteractionNotAllowed }) {
+        Issue.record("Do not replace an inaccessible marker")
+        return errSecSuccess
+    }
+    #expect(locked == errSecInteractionNotAllowed)
+    let failed = checkManagementMarker(read: { errSecItemNotFound }, create: { errSecNotAvailable })
+    #expect(failed == errSecNotAvailable)
+}
+
+@Test func managementGuidanceDoesNotSuggestChangingAvailabilityOrAssumeApproval() {
+    let text = secretManagementFailureMessage(errSecInteractionNotAllowed)
+    #expect(text.contains("Unlock the Mac"))
+    #expect(text.contains("already unlocked"))
+    #expect(text.contains("-25308"))
+    #expect(!text.contains("Available While Locked"))
+    #expect(!text.contains("Approval"))
+}
