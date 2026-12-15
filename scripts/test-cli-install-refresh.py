@@ -94,7 +94,21 @@ func loadAccessRequestRecordsPage(beforeSequence: Int64? = nil) -> Authorization
     var historyDashboard: AuthorizationHistoryDashboard?
     var accessRequestsGeneration = 0
     var historyOlderPageCursor: Int64?
-    var isLoadingOlderHistory = false
+    // A yield count cannot bound the time a background task waits for a
+    // worker. Resume on the main actor after the page update finishes.
+    private var pageWaiter: CheckedContinuation<Void, Never>?
+    var isLoadingOlderHistory = false {
+        didSet {
+            if !isLoadingOlderHistory {
+                pageWaiter?.resume()
+                pageWaiter = nil
+            }
+        }
+    }
+    func waitForOlderPage() async {
+        guard isLoadingOlderHistory else { return }
+        await withCheckedContinuation { pageWaiter = $0 }
+    }
     var historyLoadFailed = false
     var authorizationHistoryDayCount = 0
     var pendingAccessRequestID: UUID?
@@ -131,7 +145,7 @@ func loadAccessRequestRecordsPage(beforeSequence: Int64? = nil) -> Authorization
 """ + show_method + pending_status + history_method + """
 }
 
-DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
     print("FAIL: reload timed out")
     exit(1)
 }
@@ -196,10 +210,7 @@ let normalizationsBeforeOlderPage = model.normalizationCount
 model.pendingAccessRequestID = UUID()
 model.loadMoreHistory()
 assert(model.pendingAccessRequestStatus == String(localized: "Loading Authorization History…"))
-for _ in 0..<10_000 {
-    if !model.isLoadingOlderHistory { break }
-    await Task.yield()
-}
+await model.waitForOlderPage()
 assert(model.snapshot.accessRequests.count == 75, "older history page was not appended")
 assert(model.historyOlderPageCursor == nil)
 assert(model.normalizationCount == normalizationsBeforeOlderPage + 1,
@@ -235,19 +246,13 @@ blockHistory.withLock { $0 = false }
 assert(model.snapshot.accessRequests.count == 50 && !model.historyLoadFailed)
 failOlderPage.withLock { $0 = true }
 model.loadMoreHistory()
-for _ in 0..<10_000 {
-    if !model.isLoadingOlderHistory { break }
-    await Task.yield()
-}
+await model.waitForOlderPage()
 assert(model.snapshot.accessRequests.count == 50 && model.historyOlderPageCursor == 50)
 assert(model.historyLoadFailed, "failed older-page read looked successful")
 assert(model.pendingAccessRequestStatus == String(localized: "Older Authorization History unavailable"))
 failOlderPage.withLock { $0 = false }
 model.loadMoreHistory(retry: true)
-for _ in 0..<10_000 {
-    if !model.isLoadingOlderHistory { break }
-    await Task.yield()
-}
+await model.waitForOlderPage()
 assert(model.snapshot.accessRequests.count == 75 && !model.historyLoadFailed)
 assert(model.historyDashboard != nil)
 print("PASS: coalesced history refreshes, pagination, search selection, and failures")

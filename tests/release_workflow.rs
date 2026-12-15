@@ -203,7 +203,8 @@ fn release_builds_are_actions_only_and_fail_closed() {
             .contains("cp \"$SWIFT_BIN/AutomicVaultMenubar\" \"$MACOS/AutomicVaultMenubar\"")
     );
     assert!(BUILD_SCRIPT.contains("--arch arm64"));
-    assert!(BUILD_SCRIPT.contains("-no-whole-module-optimization"));
+    assert!(BUILD_SCRIPT.contains("-Xswiftc -whole-module-optimization"));
+    assert!(!BUILD_SCRIPT.contains("-no-whole-module-optimization"));
     assert!(!BUILD_SCRIPT.contains("lipo "));
     assert!(BUILD_SCRIPT.contains(
         "ditto \"$SWIFT_BIN/AppUpdater_AppUpdater.bundle\" \"$RESOURCES/AppUpdater_AppUpdater.bundle\""

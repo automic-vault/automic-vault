@@ -170,6 +170,12 @@ fn reject_competing_config() -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn config_absent() -> bool {
+    config_path().is_ok_and(|path| {
+        matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 fn config_path() -> Result<PathBuf, String> {
     if let Some(path) = test_config_path() {
         return Ok(path);

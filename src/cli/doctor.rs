@@ -391,9 +391,59 @@ fn diagnose(
         return Ok(vec![diagnose_one(hardener, command.as_deref(), path)]);
     }
 
-    Ok(hardeners
+    Ok(aggregate(
+        hardeners,
+        path,
+        isotope::installation_marker_present(isotope::OPENTOFU),
+        OsStr::new("/opt/bru/bin:/opt/homebrew/bin:/usr/local/bin"),
+    ))
+}
+
+fn aggregate(
+    hardeners: Vec<HardenerMetadata>,
+    path: &OsStr,
+    tofu_marker: bool,
+    package_bins: &OsStr,
+) -> Vec<DoctorResult> {
+    // Terraform and OpenTofu share the same helper. Attribute it only when
+    // one tool is present. When both are missing retain the damage reports.
+    let tool_present = |name| {
+        hardeners.iter().any(|h| {
+            h.name == name
+                && h.detection
+                    .commands
+                    .iter()
+                    // A launch agent may have a minimal PATH. Package binaries
+                    // count only as evidence of use, never as verified targets.
+                    .any(|c| {
+                        tool_present_for_doctor(c, path) || resolve(&c.name, package_bins).is_some()
+                    })
+        })
+    };
+    let terraform = tool_present("terraform");
+    let tofu = tool_present("opentofu") || tofu_marker;
+
+    hardeners
         .into_iter()
         .filter(|hardener| {
+            if hardener.name == "kubectl"
+                && unrelated_kubectl(
+                    hardener,
+                    || {
+                        hardeners::kubectl::config_absent()
+                            && !isotope::installation_marker_present(isotope::KUBECTL)
+                    },
+                    docker_kubectl,
+                )
+            {
+                return false;
+            }
+            if hardener.detection.diagnostics.is_empty()
+                && ((hardener.name == "opentofu" && terraform && !tofu)
+                    || (hardener.name == "terraform" && tofu && !terraform))
+            {
+                return false;
+            }
             if matches!(hardener.name, "hcloud" | "doctl") {
                 return hardener
                     .detection
@@ -414,7 +464,34 @@ fn diagnose(
                 })
         })
         .map(|hardener| diagnose_one(hardener, None, path))
-        .collect())
+        .collect()
+}
+
+fn tool_present_for_doctor(command: &HardenerCommand, path: &OsStr) -> bool {
+    command.hardened
+        || !matches!(fs::symlink_metadata(&command.target_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        || resolve(&command.name, path).is_some()
+}
+
+fn unrelated_kubectl(
+    hardener: &HardenerMetadata,
+    no_setup: impl FnOnce() -> bool,
+    is_docker: impl FnOnce(&Path) -> bool,
+) -> bool {
+    let detection = &hardener.detection;
+    matches!(detection.diagnostics.as_slice(), [issue] if issue.kind == "kubectl_target_invalid")
+        && matches!(detection.commands.as_slice(), [command] if !command.hardened
+            && no_setup() && is_docker(Path::new(&command.target_path)))
+}
+
+// Docker Desktop installs its own symlink at the direct installer location.
+// This exclusion only affects aggregate reporting, never target validation.
+fn docker_kubectl(path: &Path) -> bool {
+    path == Path::new("/usr/local/bin/kubectl")
+        && fs::read_link(path).is_ok_and(|link| {
+            link == Path::new("/Applications/Docker.app/Contents/Resources/bin/kubectl")
+        })
+        && vendor_signature_valid(path, "9BNSXJN65R", "kubectl")
 }
 
 fn native_release_installation_present(command: &HardenerCommand) -> bool {
@@ -1109,6 +1186,85 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn only_unconfigured_docker_kubectl_is_unrelated() {
+        let mut tool = hardener(
+            "kubectl",
+            false,
+            command("kubectl", false, "", "/usr/local/bin/kubectl"),
+        );
+        let issue = |kind| hardeners::HardenerDiagnostic {
+            kind,
+            message: String::new(),
+            remediation: String::new(),
+            path: None,
+        };
+        tool.detection
+            .diagnostics
+            .push(issue("kubectl_target_invalid"));
+        assert!(unrelated_kubectl(&tool, || true, |_| true));
+        assert!(!unrelated_kubectl(&tool, || false, |_| true));
+        assert!(!unrelated_kubectl(&tool, || true, |_| false));
+        tool.detection
+            .diagnostics
+            .push(issue("kubectl_config_not_hardened"));
+        assert!(!unrelated_kubectl(&tool, || true, |_| true));
+    }
+
+    #[test]
+    fn shared_helper_keeps_ambiguous_and_damaged_targets_visible() {
+        let dir = temp_dir("shared-helper");
+        let stub = executable_file(&dir.join("helper"));
+        let tools = || {
+            [("terraform", "terraform"), ("opentofu", "tofu")]
+                .into_iter()
+                .map(|(name, bin)| {
+                    hardener(
+                        name,
+                        false,
+                        command(
+                            bin,
+                            false,
+                            stub.to_str().unwrap(),
+                            dir.join(format!("target-{bin}")).to_str().unwrap(),
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let names = |marker| {
+            aggregate(tools(), dir.as_os_str(), marker, OsStr::new("/nonexistent"))
+                .into_iter()
+                .map(|r| r.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(false), ["terraform", "opentofu"]);
+        executable_file(&dir.join("terraform"));
+        assert_eq!(names(false), ["terraform"]);
+        let dashboard = aggregate(tools(), OsStr::new("/usr/bin:/bin"), false, dir.as_os_str());
+        assert_eq!(dashboard.len(), 1);
+        assert_eq!(dashboard[0].name, "terraform");
+        assert!(
+            dashboard[0]
+                .issues
+                .iter()
+                .any(|i| i.kind == "target_unavailable")
+        );
+        assert_eq!(names(true), ["terraform", "opentofu"]);
+        let explicit = diagnose(tools(), Some("opentofu"), dir.as_os_str()).unwrap();
+        assert!(
+            explicit[0]
+                .issues
+                .iter()
+                .any(|issue| issue.kind == "target_unavailable")
+        );
+        symlink(dir.join("removed"), dir.join("target-tofu")).unwrap();
+        assert_eq!(names(false), ["terraform", "opentofu"]);
+        fs::remove_file(dir.join("terraform")).unwrap();
+        assert_eq!(names(false), ["opentofu"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn explicit_doctor_can_inspect_tool_omitted_from_aggregate() {

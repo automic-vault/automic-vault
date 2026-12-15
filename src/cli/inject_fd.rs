@@ -87,7 +87,9 @@ fn reserve(mappings: &BTreeMap<String, i32>) -> Result<BTreeMap<String, SecretPi
         };
         pipes.insert(
             name.clone(),
-            make().map_err(|err| format!("cannot create Secret pipe: {err}"))?,
+            make().map_err(|err| {
+                format!("cannot create Secret pipe for file descriptor {destination}: {err}")
+            })?,
         );
     }
     Ok(pipes)
