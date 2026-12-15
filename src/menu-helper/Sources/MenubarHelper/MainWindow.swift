@@ -181,6 +181,10 @@ final class AutomicVaultMainWindowController: NSHostingController<DashboardRootV
         model.showSecretGate(id: id)
     }
 
+    func configureLauncher(from record: AccessRequestRecord) {
+        model.configureLauncherWhenReady(from: record)
+    }
+
     func showSettings() {
         model.showSettings()
     }
@@ -1130,6 +1134,12 @@ final class DashboardModel: ObservableObject {
                 snapshot.authorizationHistoryAccessApps = next.authorizationHistoryAccessApps
                 snapshot.secrets = next.secrets
                 hasLoadedInitialSnapshot = true
+                if let record = pendingLauncherConfiguration, !pendingRefreshes.contains(.authorization) {
+                    pendingLauncherConfiguration = nil
+                    if selectedSection == .secretGates, selectedItemID == record.gateID {
+                        configureLauncher(from: record)
+                    }
+                }
             case .launcherBundles:
                 let bundles = await loaders.launcherBundles()
                 guard !Task.isCancelled else { return }
@@ -1219,6 +1229,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private func invalidateAuthorizationReload() {
+        pendingLauncherConfiguration = nil
         // Synchronous checks cannot be stopped; discard their results and retain
         // each task until it exits so another check cannot overlap it.
         for part in [RefreshPart.authorization, .launcherBundles] {
@@ -1326,6 +1337,8 @@ final class DashboardModel: ObservableObject {
     }
 
     private func normalizeSelection() {
+        if let pendingLauncherConfiguration, selectedSection == .secretGates,
+           selectedItemID == pendingLauncherConfiguration.gateID { return }
         if selectedSection == .blessedScripts, selectScriptNeedingReblessing,
            let changed = scriptsNeedingReblessing.first {
             selectedItemID = changed.id
@@ -1498,6 +1511,13 @@ final class DashboardModel: ObservableObject {
 
     func historyRecord(id: String) -> AccessRequestRecord? {
         UUID(uuidString: id).flatMap { historyRecordsByID[$0] }
+    }
+
+    private var pendingLauncherConfiguration: AccessRequestRecord?
+
+    func configureLauncherWhenReady(from record: AccessRequestRecord) {
+        pendingLauncherConfiguration = record
+        refresh(.authorization)
     }
 
     func configureLauncher(from record: AccessRequestRecord) {
@@ -2600,6 +2620,29 @@ extension DashboardModel {
         await first.value
         if let second = burstModel.refreshTasks[.authorization] { await second.value }
         guard burstLoads == 2, burstModel.hasLoadedInitialSnapshot, !burstModel.isReloading else { return 1 }
+
+        // A prompt can open a cold dashboard while its first load is in flight.
+        let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        guard let terminal = launcherSigning(terminalURL) else { return 1 }
+        let record = AccessRequestRecord(date: .now, tool: "", command: "", decision: "Denied", reason: "",
+            launcher: "Terminal", launcherIconPath: terminalURL.path, launcherRequirement: terminal.requirement,
+            gateID: "gh", callerPath: "", target: "", cwd: "", keys: [], detail: nil)
+        var gates = DashboardSnapshot.empty
+        gates.secretGates = [SecretGate(id: "gh", keyPatterns: [], routes: [], defaultProtection: .noAccess,
+            appPolicies: [SecretGatePolicy(bundleIdentifier: "Terminal", requirement: terminal.requirement, protection: .noAccess)])]
+        let cold = DashboardRefreshLatch()
+        loaders.authorization = { await cold.wait(); return gates }
+        let coldModel = DashboardModel(loaders: loaders)
+        coldModel.refresh(.authorization)
+        await cold.waitUntilStarted()
+        coldModel.showSecretGate(id: "gh")
+        coldModel.configureLauncherWhenReady(from: record)
+        let initial = coldModel.refreshTasks[.authorization]!
+        cold.open()
+        await initial.value
+        await coldModel.refreshTasks[.authorization]?.value
+        guard coldModel.selectedLauncherRequirement == terminal.requirement,
+              coldModel.selectedItemID == "gh", coldModel.pendingLauncherConfiguration == nil else { return 1 }
 
         // A newer menu result wins over an older dashboard check.
         let menuRace = DashboardRefreshLatch()
