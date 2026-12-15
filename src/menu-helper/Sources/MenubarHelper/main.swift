@@ -14152,6 +14152,7 @@ private func showApprovalAlert(
     )
     cancellation?.stopObserving(id: queueToken)
     guard acquired else {
+        request.timing.record(.queueCanceled)
         return terminalApprovalDecision(.canceled, cancellation: cancellation)
     }
     defer {
@@ -14163,12 +14164,14 @@ private func showApprovalAlert(
     guard cancellation?.isCanceled != true,
           ActiveApprovalPrompt.abortGeneration == startGeneration
     else {
+        request.timing.record(ActiveApprovalPrompt.abortGeneration == startGeneration ? .queueCanceled : .presentationAborted)
         return terminalApprovalDecision(.canceled, cancellation: cancellation)
     }
 
     let attributedLaunchers = denialLaunchers + (launcher.map { [$0] } ?? [])
     if evaluateLauncherDenial(gate: denialGate, classification: classification ?? .unknown,
                              launchers: attributedLaunchers) != nil {
+        request.timing.record(.launcherDenied)
         return .denied
     }
     if reevaluate?() == true {

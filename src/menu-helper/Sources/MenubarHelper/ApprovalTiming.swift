@@ -6,7 +6,7 @@ import os
 struct ApprovalTiming: Sendable {
     enum Event: String {
         case automaticApproval, reusedApproval, reusedDenial, temporaryGrant
-        case queued, reevaluated, macPresented, requestCanceled, presentationAborted
+        case queued, queueCanceled, launcherDenied, reevaluated, macPresented, requestCanceled, presentationAborted
         case phoneQueued, phonePublishStarted, phoneRelayAccepted, phonePublishFailed, phoneSetupFailed
     }
 
