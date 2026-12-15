@@ -3300,11 +3300,19 @@ private func performApprovedSecretMutation(
     return (perform?(mutation) ?? mutation.perform(), nil)
 }
 
+var secretManagementUnlockGuidance: String {
+    String(localized: "Secret management requires an unlocked Keychain (-25308). Unlock the Mac and retry. If already unlocked, quit and reopen Automic Vault or log out and back in.")
+}
+
 @MainActor
 func performInAppSecretMutation(
     _ mutation: SecretMutation
 ) -> (status: OSStatus?, error: String?) {
-    (mutation.perform(), nil)
+    let status = mutation.perform()
+    if status == errSecInteractionNotAllowed {
+        return (nil, secretManagementUnlockGuidance)
+    }
+    return (status, nil)
 }
 
 private let humanApprovalRequiredEvent = "human-approval-required"

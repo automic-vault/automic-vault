@@ -1403,8 +1403,12 @@ final class DashboardModel: ObservableObject {
                     keys: [secret.account], detail: detail
                 ))
             }
-            self?.errorMessage = status == errSecSuccess ? nil
-                : "Could not change iCloud Keychain synchronization: \(status). Refresh and retry."
+            if status == errSecInteractionNotAllowed {
+                self?.errorMessage = secretManagementUnlockGuidance
+            } else {
+                self?.errorMessage = status == errSecSuccess ? nil
+                    : "Could not change iCloud Keychain synchronization: \(status). Refresh and retry."
+            }
             self?.reloadAfterSecretMutation()
         }
     }
