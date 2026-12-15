@@ -855,9 +855,17 @@ func directAccessRulesArePersistedWithSecretsAndRevocable() throws {
         to: "API_TOKEN", for: alpha, service: policyService, account: policyAccount
     ) == errSecSuccess)
     #expect(loadDirectAccessRules(service: policyService, account: policyAccount).map(\.launcher) == [zeta])
+    // This unrelated policy item would fail Secret account parsing. Removing
+    // the final rule must touch only the exact local policy item.
+    let unrelated = "AVProjectValueV1:unrelated"
+    defer { _ = deleteKeychainData(service: policyService, account: unrelated) }
+    #expect(saveKeychainData(Data([1]), service: policyService, account: unrelated,
+                             accessibility: .afterFirstUnlock) == errSecSuccess)
     #expect(revokeDirectAccess(
         to: "API_TOKEN", service: policyService, account: policyAccount
     ) == errSecSuccess)
+    #expect(loadKeychainDataResult(service: policyService, account: policyAccount) == .notFound)
+    #expect(loadKeychainDataResult(service: policyService, account: unrelated) == .success(Data([1])))
     #expect(loadDirectAccessRules(service: policyService, account: policyAccount).isEmpty)
 }
 

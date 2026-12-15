@@ -1829,7 +1829,7 @@ private func saveSecretGatePolicyRecords(
     account: String
 ) -> OSStatus {
     if records.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     do {
@@ -2038,7 +2038,7 @@ private func saveLauncherAccessApps(
     account: String
 ) -> OSStatus {
     if apps.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     guard let data = try? JSONEncoder().encode(apps.sorted {
@@ -2367,12 +2367,15 @@ private func loadOrCreateAuthorizationHistoryEncryptionKey(allowCreation: Bool) 
     }
 }
 
-private func deleteKeychainData(service: String, account: String) -> OSStatus {
+// Policy and enrollment records are individual local items. Revoking the
+// last entry must never depend on Secret inventory or its protection class.
+func deleteKeychainData(service: String, account: String) -> OSStatus {
     var query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
         kSecUseDataProtectionKeychain as String: true,
+        kSecAttrSynchronizable as String: false,
     ]
     addCanonicalAccessGroup(to: &query)
     return SecItemDelete(query as CFDictionary)
@@ -3609,7 +3612,7 @@ private func saveDirectAccessRules(
     account: String
 ) -> OSStatus {
     if rules.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     do {

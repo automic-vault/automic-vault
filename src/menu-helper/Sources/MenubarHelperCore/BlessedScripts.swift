@@ -572,7 +572,7 @@ public func removeBlessedScript(
 ) -> OSStatus {
     let scripts = loadBlessedScripts(service: service, account: account).filter { $0.path != path }
     if scripts.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     return saveBlessedScripts(scripts, service: service, account: account)
