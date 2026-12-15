@@ -341,3 +341,45 @@ fn temp_home(label: &str) -> std::path::PathBuf {
     .unwrap();
     path
 }
+
+#[test]
+fn scw_scans_inactive_profiles_and_custom_paths_without_printing_keys() {
+    let home = temp_home("scw");
+    let xdg = home.join("xdg");
+    let custom = home.join("override.yaml");
+    let default = home.join(".config/scw/config.yaml");
+    let alternate = xdg.join("scw/config.yaml");
+    for path in [&default, &alternate, &custom] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            "profiles:\n  private-profile:\n    secret_key: synthetic-private-key\n",
+        )
+        .unwrap();
+    }
+    let mut boundary = String::from("secret_key: synthetic-private-key #");
+    boundary.push_str(&"x".repeat(1024 * 1024 - 1 - boundary.len()));
+    boundary.push('é');
+    fs::write(&custom, boundary).unwrap();
+    for override_path in [&custom, &default] {
+        let output = Command::new(env!("CARGO_BIN_EXE_av"))
+            .args(["scan", "--json", "--detector", "scw"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("SCW_CONFIG_PATH", override_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(stderr(&output), "");
+        let text = stdout(&output);
+        assert!(!text.contains("synthetic-private-key") && !text.contains("private-profile"));
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), if override_path == &custom { 3 } else { 2 });
+        for path in [&default, &alternate, override_path] {
+            assert!(text.contains(path.to_str().unwrap()));
+        }
+    }
+    fs::remove_dir_all(home).unwrap();
+}
