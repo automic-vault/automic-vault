@@ -15,7 +15,7 @@ package final class ApprovalValidationQueue: @unchecked Sendable {
 
     package init(
         activeProcessorCount: Int = ProcessInfo.processInfo.activeProcessorCount,
-        workers: DispatchQueue = DispatchQueue(label: "com.automicvault.validation", qos: .utility, attributes: .concurrent)
+        workers: DispatchQueue = DispatchQueue(label: "com.automicvault.validation", qos: .userInitiated, attributes: .concurrent)
     ) {
         self.workers = workers
         workerLimit = min(4, max(1, activeProcessorCount / 4))

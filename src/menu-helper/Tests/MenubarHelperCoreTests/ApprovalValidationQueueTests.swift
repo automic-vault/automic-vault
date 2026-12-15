@@ -44,3 +44,16 @@ func validationBoundsBurstsAndDiscardsDisconnectedPeers(processors: Int, workers
     executor.sync {}
     #expect(secondFinished.wait(timeout: .now()) == .success)
 }
+
+@Test func validationRunsAtUserInitiatedPriorityForBlockedClients() {
+    let queue = ApprovalValidationQueue()
+    let finished = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .utility).async {
+        let accepted = queue.submit(peer: UUID()) {
+            #expect(qos_class_self() == QOS_CLASS_USER_INITIATED)
+            finished.signal()
+        }
+        #expect(accepted)
+    }
+    #expect(finished.wait(timeout: .now() + 10) == .success)
+}
