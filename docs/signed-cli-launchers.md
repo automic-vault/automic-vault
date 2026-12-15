@@ -66,6 +66,33 @@ after the replacement verifies and enrolls successfully. If a rule has
 **Override descendant Launcher rules** enabled, remove it through the gate’s
 reviewed Approval flow first; bundle cleanup refuses to remove it unattended.
 
+## When a coding agent still prompts
+
+Check which executable appears in the Approval. A vendor-signed app and a
+bundled Node interpreter can have different runtime protections. A rule for
+the app cannot make an ineligible interpreter safe. Avoid enrolling a
+general-purpose interpreter to grant authority to a single script.
+
+For a single-file harness installed as a Launcher Bundle, verify the shell
+and the running server both use the enrolled generation. For example, after
+installing Herdr, open a fresh shell or run `rehash` in zsh or `hash -r` in
+Bash. Then run
+
+```sh
+type -a herdr
+av doctor herdr
+```
+
+Check that `/usr/local/bin/herdr` wins over aliases, functions and older
+installations. Opening another client may reconnect to an old server. Save
+your work in every pane before stopping that server, then start a fresh one
+through the verified command. Check the Launcher in the next Approval.
+
+**Detached Processes** can retain a verified ancestor's attribution after it
+exits. Leave it off when testing the enrolled payload's own identity. If the
+expected Launcher still does not appear, check the actual command and runtime
+warning before changing any Access Level.
+
 ## Claude Desktop and Claude Code
 
 Claude Desktop installs its Claude Code runtime outside Claude.app in a versioned
