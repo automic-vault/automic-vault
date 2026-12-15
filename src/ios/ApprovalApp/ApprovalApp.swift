@@ -269,11 +269,11 @@ final class ApprovalModel {
     }
 
     func handleNotificationResponse(_ response: UNNotificationResponse) async {
-        guard let ticket = await ticket(from: response.notification.request.content.userInfo) else { return }
+        guard let (ticket, identity) = await ticket(from: response.notification.request.content.userInfo) else { return }
         if let activity = PhoneApprovalActivity(canceled: ticket) {
             recordActivity(activity)
             pending.removeAll { $0.id == ticket.requestID }
-            await removeDeliveredNotifications(for: ticket.requestID)
+            await removeDeliveredNotifications(for: identity)
             return
         }
         switch response.actionIdentifier {
@@ -298,11 +298,11 @@ final class ApprovalModel {
     }
 
     func handleBackgroundNotification(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard let ticket = await ticket(from: userInfo),
+        guard let (ticket, identity) = await ticket(from: userInfo),
               let activity = PhoneApprovalActivity(canceled: ticket) else { return .noData }
         recordActivity(activity)
         pending.removeAll { $0.id == ticket.requestID }
-        await removeDeliveredNotifications(for: ticket.requestID)
+        await removeDeliveredNotifications(for: identity)
         return .newData
     }
 
@@ -355,13 +355,13 @@ final class ApprovalModel {
                     if !pending.contains(where: { $0.id == request.id }) { pending.append(request) }
                 case .response(let response):
                     pending.removeAll { $0.id == response.requestID }
-                    await removeDeliveredNotifications(for: response.requestID)
+                    await removeDeliveredNotifications(for: relay.notificationIdentity(for: response.requestID))
                 case .cancel(let requestID):
                     if let request = pending.first(where: { $0.id == requestID }) {
                         recordActivity(.init(canceled: request))
                     }
                     pending.removeAll { $0.id == requestID }
-                    await removeDeliveredNotifications(for: requestID)
+                    await removeDeliveredNotifications(for: relay.notificationIdentity(for: requestID))
                 case .presence:
                     break
                 case .sync:
@@ -390,7 +390,7 @@ final class ApprovalModel {
             try await relay.send(.response(response))
             recordActivity(.init(request: request, outcome: outcome))
             pending.removeAll { $0.id == request.id }
-            await removeDeliveredNotifications(for: request.id)
+            await removeDeliveredNotifications(for: relay.notificationIdentity(for: request.id))
         } catch {
             errorMessage = "The response was not delivered. The request remains pending."
         }
@@ -415,7 +415,7 @@ final class ApprovalModel {
             try await relay.send(.response(response))
             recordActivity(.init(ticket: ticket, outcome: outcome))
             pending.removeAll { $0.id == ticket.requestID }
-            await removeDeliveredNotifications(for: ticket.requestID)
+            await removeDeliveredNotifications(for: relay.notificationIdentity(for: ticket.requestID))
         } catch {
             errorMessage = "The response was not delivered. Open Automic Vault and try again."
         }
@@ -433,25 +433,29 @@ final class ApprovalModel {
         return true
     }
 
-    private func ticket(from userInfo: [AnyHashable: Any]) async -> PhoneApprovalTicket? {
+    private func ticket(from userInfo: [AnyHashable: Any]) async -> (PhoneApprovalTicket, ApprovalNotificationIdentity)? {
         do {
             guard let value = userInfo["av"] else { return nil }
             let data = try JSONSerialization.data(withJSONObject: value)
             let envelope = try JSONDecoder().decode(ApprovalCiphertext.self, from: data)
             let key = try ICloudApprovalRootKey().load()
-            let plaintext = try ApprovalCrypto(rootKeyData: key).open(envelope, purpose: "notification")
-            return try JSONDecoder().decode(PhoneApprovalTicket.self, from: plaintext)
+            let crypto = try ApprovalCrypto(rootKeyData: key)
+            let plaintext = try crypto.open(envelope, purpose: "notification")
+            let ticket = try JSONDecoder().decode(PhoneApprovalTicket.self, from: plaintext)
+            return (ticket, ApprovalNotificationIdentity(requestID: ticket.requestID, crypto: crypto))
         } catch {
             errorMessage = "This Approval notification could not be authenticated."
             return nil
         }
     }
 
-    private func removeDeliveredNotifications(for requestID: UUID) async {
-        if notificationReviewRequestID == requestID { dismissNotificationReview() }
+    private func removeDeliveredNotifications(for identity: ApprovalNotificationIdentity) async {
+        if notificationReviewRequestID == identity.requestID { dismissNotificationReview() }
         let center = UNUserNotificationCenter.current()
         let identifiers = await center.deliveredNotifications()
-            .filter { $0.request.content.threadIdentifier == requestID.uuidString }
+            .filter {
+                identity.matches(identifier: $0.request.identifier, threadIdentifier: $0.request.content.threadIdentifier)
+            }
             .map(\.request.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }

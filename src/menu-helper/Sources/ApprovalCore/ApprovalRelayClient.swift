@@ -59,6 +59,10 @@ public actor ApprovalRelayClient {
         self.session = session
     }
 
+    public nonisolated func notificationIdentity(for requestID: UUID) -> ApprovalNotificationIdentity {
+        ApprovalNotificationIdentity(requestID: requestID, crypto: crypto)
+    }
+
     public func connect(peerID: String) async throws {
         if let connection {
             guard connection.peerID == peerID else {
