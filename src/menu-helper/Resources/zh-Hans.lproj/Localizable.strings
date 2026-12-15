@@ -620,3 +620,4 @@
 "Flagged PATH entries" = "已标记的 PATH 条目";
 "PATH controls where apps and shells look for commands. A user-writable directory searched before protected system directories can supply a replacement command that runs under your account." = "PATH 决定应用和 shell 在哪里查找命令。如果先搜索用户可写目录，再搜索受保护的系统目录，该目录就可能提供以你的账户运行的替代命令。";
 "These entries can supply commands before protected system directories. Expand an entry to see where it was observed. Executable paths identify processes; they are not the flagged PATH entries." = "这些条目可先于受保护的系统目录提供命令。展开条目可查看观察到它的位置。可执行文件路径用于标识进程，并不是被标记的 PATH 条目。";
+"Secret management requires an unlocked Keychain (-25308). Unlock the Mac and retry. If already unlocked, quit and reopen Automic Vault or log out and back in." = "管理 Secret 需要解锁钥匙串 (-25308)。请解锁 Mac 后重试。如果已解锁，请退出并重新打开 Automic Vault，或注销后重新登录。";

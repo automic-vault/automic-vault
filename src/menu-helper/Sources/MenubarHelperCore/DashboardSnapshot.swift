@@ -1829,7 +1829,7 @@ private func saveSecretGatePolicyRecords(
     account: String
 ) -> OSStatus {
     if records.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     do {
@@ -2038,7 +2038,7 @@ private func saveLauncherAccessApps(
     account: String
 ) -> OSStatus {
     if apps.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     guard let data = try? JSONEncoder().encode(apps.sorted {
@@ -2367,12 +2367,15 @@ private func loadOrCreateAuthorizationHistoryEncryptionKey(allowCreation: Bool) 
     }
 }
 
-private func deleteKeychainData(service: String, account: String) -> OSStatus {
+// Policy and enrollment records are individual local items. Revoking the
+// last entry must never depend on Secret inventory or its protection class.
+func deleteKeychainData(service: String, account: String) -> OSStatus {
     var query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
         kSecUseDataProtectionKeychain as String: true,
+        kSecAttrSynchronizable as String: false,
     ]
     addCanonicalAccessGroup(to: &query)
     return SecItemDelete(query as CFDictionary)
@@ -2429,15 +2432,56 @@ public enum StoredSecretsLoad: Sendable {
     case failure(OSStatus)
 }
 
+// Require the When Unlocked protection class even for an empty inventory or one
+// containing only Available While Locked Values. Read data, not just attributes.
+// The marker is local, contains no credential, and is outside the Secret service.
+private func secretManagementAvailability() -> OSStatus {
+    var query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.automicvault.secret-management",
+        kSecAttrAccount as String: "WhenUnlockedV1",
+        kSecUseDataProtectionKeychain as String: true,
+        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        kSecAttrSynchronizable as String: false,
+    ]
+    addCanonicalAccessGroup(to: &query)
+    return checkManagementMarker(read: {
+        var read = query
+        read[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        guard status == errSecSuccess else { return status }
+        return (result as? Data) == Data([1]) ? errSecSuccess : errSecDecode
+    }, create: {
+        var add = query
+        add[kSecValueData as String] = Data([1])
+        return SecItemAdd(add as CFDictionary, nil)
+    })
+}
+
+func checkManagementMarker(read: () -> OSStatus, create: () -> OSStatus) -> OSStatus {
+    let status = read()
+    guard status == errSecItemNotFound else { return status }
+    let added = create()
+    guard added == errSecSuccess || added == errSecDuplicateItem else { return added }
+    // Also verify a racing creator's item. A missing marker must never mean
+    // that a requested Secret is absent.
+    let verified = read()
+    return verified == errSecItemNotFound ? errSecDecode : verified
+}
+
 public func loadStoredSecretsResult(
     service: String = automicVaultKeychainService,
     directAccessRules: [DirectAccessRule] = []
 ) -> StoredSecretsLoad {
-    loadStoredSecretsResult(
-        service: service,
-        directAccessRules: directAccessRules,
-        accessibility: nil
-    )
+    managementInventory(availability: secretManagementAvailability()) {
+        loadStoredSecretsResult(service: service, directAccessRules: directAccessRules, accessibility: nil)
+    }
+}
+
+func managementInventory(availability: OSStatus, load: () -> StoredSecretsLoad) -> StoredSecretsLoad {
+    guard availability == errSecSuccess else { return .failure(availability) }
+    return load()
 }
 
 public func loadStoredSecretsForUseResult(
@@ -3031,7 +3075,7 @@ private func resumePendingSecretMutationUnlocked(service: String) -> OSStatus {
     switch mutation {
     case .setSynchronization(let account, let accounts, let enabled):
         status = resumeSecretSynchronization(account: account, accounts: accounts, enabled: enabled,
-            load: { loadStoredSecretsResult(service: service) },
+            load: { loadStoredSecretsResult(service: service, directAccessRules: [], accessibility: nil) },
             update: { value in
                 var query: [String: Any] = [
                     kSecClass as String: kSecClassGenericPassword,
@@ -3046,14 +3090,14 @@ private func resumePendingSecretMutationUnlocked(service: String) -> OSStatus {
             })
     case .setAccessibility(let account, let accessibility):
         status = resumeSecretAccessibility(account: account, accessibility: accessibility,
-            load: { loadStoredSecretsResult(service: service) },
+            load: { loadStoredSecretsResult(service: service, directAccessRules: [], accessibility: nil) },
             update: { value in
                 setKeychainAccessibility(accessibility, service: service,
                     account: value.keychainAccount, synchronizable: value.synchronizable)
             })
     case .rename(let account, let newAccount):
         let secrets: [StoredSecret]
-        switch loadStoredSecretsResult(service: service) {
+        switch loadStoredSecretsResult(service: service, directAccessRules: [], accessibility: nil) {
         case .success(let loaded): secrets = loaded
         case .failure(let status): return status
         }
@@ -3070,7 +3114,7 @@ private func resumePendingSecretMutationUnlocked(service: String) -> OSStatus {
         } ?? errSecSuccess
     case .delete(let account):
         let secrets: [StoredSecret]
-        switch loadStoredSecretsResult(service: service) {
+        switch loadStoredSecretsResult(service: service, directAccessRules: [], accessibility: nil) {
         case .success(let loaded): secrets = loaded
         case .failure(let status): return status
         }
@@ -3162,6 +3206,8 @@ public func renameStoredSecretRevokingDirectAccess(
     directAccessService: String = directAccessKeychainService,
     directAccessAccount: String = directAccessKeychainAccount
 ) -> OSStatus {
+    let availability = secretManagementAvailability()
+    guard availability == errSecSuccess else { return availability }
     let status = revokeDirectAccess(
         to: account,
         service: directAccessService,
@@ -3248,6 +3294,8 @@ public func deleteStoredSecretRevokingDirectAccess(
     directAccessService: String = directAccessKeychainService,
     directAccessAccount: String = directAccessKeychainAccount
 ) -> OSStatus {
+    let availability = secretManagementAvailability()
+    guard availability == errSecSuccess else { return availability }
     let status = revokeDirectAccess(
         to: account,
         service: directAccessService,
@@ -3564,7 +3612,7 @@ private func saveDirectAccessRules(
     account: String
 ) -> OSStatus {
     if rules.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     do {

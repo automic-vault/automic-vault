@@ -175,7 +175,7 @@ public func removeLauncherBundleEnrollment(
     case .failure(let status): return status
     }
     if enrollments.isEmpty {
-        let status = deleteStoredSecret(account: account, service: service)
+        let status = deleteKeychainData(service: service, account: account)
         return status == errSecItemNotFound ? errSecSuccess : status
     }
     guard let data = try? JSONEncoder().encode(enrollments) else { return errSecParam }

@@ -36,6 +36,13 @@ public enum SecretValueCustodyError: Error, Equatable, LocalizedError, Sendable 
     }
 }
 
+public func secretManagementFailureMessage(_ status: OSStatus) -> String {
+    guard status == errSecInteractionNotAllowed else {
+        return SecretValueCustodyError.inventoryUnavailable(status).localizedDescription
+    }
+    return "Secret management requires an unlocked Keychain and a complete inventory (\(status)). Unlock the Mac and retry. If it is already unlocked, quit and reopen Automic Vault or log out and back in."
+}
+
 /// Describes a failed Secret mutation for the Gate Client. `errSecInteractionNotAllowed`
 /// also arrives on an unlocked Mac when the Data Protection Keychain's key material is
 /// unavailable, so name that case instead of returning a bare status code.

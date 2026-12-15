@@ -3301,11 +3301,19 @@ private func performApprovedSecretMutation(
     return (perform?(mutation) ?? mutation.perform(), nil)
 }
 
+var secretManagementUnlockGuidance: String {
+    String(localized: "Secret management requires an unlocked Keychain (-25308). Unlock the Mac and retry. If already unlocked, quit and reopen Automic Vault or log out and back in.")
+}
+
 @MainActor
 func performInAppSecretMutation(
     _ mutation: SecretMutation
 ) -> (status: OSStatus?, error: String?) {
-    (mutation.perform(), nil)
+    let status = mutation.perform()
+    if status == errSecInteractionNotAllowed {
+        return (nil, secretManagementUnlockGuidance)
+    }
+    return (status, nil)
 }
 
 private let humanApprovalRequiredEvent = "human-approval-required"
@@ -4924,7 +4932,11 @@ private final class ApprovalServer: @unchecked Sendable {
                     reason: "Secret source preview unavailable: \(error.localizedDescription)",
                     launcher: launcher
                 ))
-                reply(peer, to: message, ok: false, error: "Secret source preview unavailable")
+                if case SecretValueCustodyError.inventoryUnavailable(let status) = error {
+                    reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
+                } else {
+                    reply(peer, to: message, ok: false, error: "Secret source preview unavailable")
+                }
                 return
             }
         }
@@ -4945,7 +4957,7 @@ private final class ApprovalServer: @unchecked Sendable {
                     reason: "Stored Secret names are unavailable: \(status)",
                     launcher: launcher
                 ))
-                reply(peer, to: message, ok: false, error: "stored Secret names are unavailable: \(status)")
+                reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
                 return
             }
         }
@@ -7199,7 +7211,7 @@ private final class ApprovalServer: @unchecked Sendable {
         switch loadStoredSecretsResult(directAccessRules: directAccessRules) {
         case .success(let loaded): storedSecrets = loaded
         case .failure(let status):
-            reply(peer, to: message, ok: false, error: SecretValueCustodyError.inventoryUnavailable(status).localizedDescription)
+            reply(peer, to: message, ok: false, error: secretManagementFailureMessage(status))
             return
         }
         let storedSecret = storedSecrets.first { $0.account == key }
