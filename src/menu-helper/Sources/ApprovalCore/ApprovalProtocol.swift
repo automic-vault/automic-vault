@@ -31,6 +31,22 @@ public struct ApprovalCiphertext: Codable, Equatable, Sendable {
     }
 }
 
+public struct ApprovalNotificationIdentity: Sendable {
+    public let requestID: UUID
+    private let collapseID: String
+
+    public init(requestID: UUID, crypto: ApprovalCrypto) {
+        self.requestID = requestID
+        collapseID = crypto.notificationIdentifier(for: requestID)
+    }
+
+    public func matches(identifier: String, threadIdentifier: String) -> Bool {
+        // APNs preserves the collapse ID even when the service extension
+        // times out before it can set the request's thread identifier.
+        identifier == collapseID || threadIdentifier == requestID.uuidString
+    }
+}
+
 public struct ApprovalCrypto: Sendable {
     public static let rootKeyByteCount = 32
 

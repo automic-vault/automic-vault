@@ -9,7 +9,7 @@ source = (Path(__file__).resolve().parents[1] /
 methods = source[source.index("    private func respond(to request:"):
                  source.index("    private func subscriptionPermits(")]
 methods += source[source.index("    func handleNotificationResponse("):
-                  source.index("    func handleBackgroundNotification(")]
+                  source.index("    private func connect() async")]
 methods = methods.replace("private func", "func")
 startup_state = source[source.index("    enum ConnectionState:"):
                        source.index("    static var biometricProtectionEnabled:")]
@@ -58,6 +58,8 @@ enum UNNotificationSetting { case enabled, disabled }
     func registerForRemoteNotifications() { registrations += 1 }
 }
 
+enum UIBackgroundFetchResult { case noData, newData }
+struct ApprovalNotificationIdentity { let requestID: UUID }
 enum PhoneApprovalOutcome {
     case approved, denied, temporaryWriteAccess, temporaryDenial
     var isDenial: Bool { self == .denied || self == .temporaryDenial }
@@ -89,6 +91,7 @@ struct PhoneApprovalActivity {
 enum ApprovalRelayClientError: Error { case disconnected }
 enum Message { case response(PhoneApprovalResponse), sync }
 @MainActor final class Relay {
+    func notificationIdentity(for requestID: UUID) -> ApprovalNotificationIdentity { .init(requestID: requestID) }
     var sends = 0
     var fails = false
     var onSend: () async -> Void = {}
@@ -108,7 +111,9 @@ NOTIFICATION_METHODS
     var notificationReviewSequence: UInt64 = 0
     var incomingTicket: PhoneApprovalTicket?
     var onConnect: () -> Void = {}
-    func ticket(from info: [AnyHashable: Any]) async -> PhoneApprovalTicket? { incomingTicket }
+    func ticket(from info: [AnyHashable: Any]) async -> (PhoneApprovalTicket, ApprovalNotificationIdentity)? {
+        incomingTicket.map { ($0, .init(requestID: $0.requestID)) }
+    }
     var respondingRequestIDs: Set<UUID> = []
     var pending: [PhoneApprovalRequest] = []
     var biometricProtectionEnabled = true
@@ -129,7 +134,10 @@ NOTIFICATION_METHODS
     }
     func connect() async { onConnect() }
     func recordActivity(_ item: PhoneApprovalActivity) {}
-    func removeDeliveredNotifications(for id: UUID) async {}
+    var removed: [UUID] = []
+    func removeDeliveredNotifications(for identity: ApprovalNotificationIdentity) async {
+        removed.append(identity.requestID)
+    }
 METHODS
 }
 @MainActor struct HistoryVisibility {
@@ -235,6 +243,7 @@ NAVIGATION_RESET
                 await respond()
                 assert(model.respondingRequestIDs.isEmpty)
                 assert(model.pending.count == 1 && model.errorMessage != nil)
+                assert(model.removed.isEmpty)
                 assert(model.relay!.sends == 1)
                 assert(model.authentications == (outcome.isDenial ? 0 : 1))
 
@@ -242,6 +251,7 @@ NAVIGATION_RESET
                 model.relay!.fails = false
                 await respond()
                 assert(model.respondingRequestIDs.isEmpty && model.pending.isEmpty)
+                assert(model.removed == [request.id])
                 assert(model.relay!.sends == 2)
 
                 // Canceled authentication and unavailable subscriptions fail closed.
@@ -283,6 +293,18 @@ NAVIGATION_RESET
         model.incomingTicket = PhoneApprovalTicket(requestID: id, canceled: true)
         await model.handleNotificationResponse(.init(actionIdentifier: "AV_REVIEW"))
         assert(model.notificationReviewTicket == nil && connects == 2)
+        assert(model.removed == [id])
+        let offline = Model()
+        offline.relay = nil
+        let first = PhoneApprovalRequest()
+        let second = PhoneApprovalRequest()
+        offline.pending = [first, second]
+        let unknown = await offline.handleBackgroundNotification([:])
+        assert(unknown == .noData && offline.removed.isEmpty)
+        offline.incomingTicket = PhoneApprovalTicket(requestID: first.id, canceled: true)
+        let canceled = await offline.handleBackgroundNotification([:])
+        assert(canceled == .newData && offline.removed == [first.id])
+        assert(offline.pending.map(\.id) == [second.id])
         print("iPhone approval progress and notification routing checks passed")
     }
 }

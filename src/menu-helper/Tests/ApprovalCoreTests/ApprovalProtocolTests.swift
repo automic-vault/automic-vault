@@ -172,6 +172,17 @@ import Testing
     #expect(crypto.notificationIdentifier(for: request.id) != crypto.address.room)
 }
 
+@Test func cancellationMatchesUnmodifiedAndThreadedAlertsOnlyForThisRequest() throws {
+    let crypto = try ApprovalCrypto(rootKeyData: Data(repeating: 9, count: 32))
+    let id = UUID()
+    let other = UUID()
+    let identity = ApprovalNotificationIdentity(requestID: id, crypto: crypto)
+    #expect(identity.matches(identifier: crypto.notificationIdentifier(for: id), threadIdentifier: ""))
+    #expect(identity.matches(identifier: "legacy", threadIdentifier: id.uuidString))
+    #expect(!identity.matches(identifier: crypto.notificationIdentifier(for: other), threadIdentifier: other.uuidString))
+    #expect(!identity.matches(identifier: id.uuidString, threadIdentifier: ""))
+}
+
 private func sampleRequest(
     id: UUID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
     command: String,
