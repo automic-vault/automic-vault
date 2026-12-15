@@ -7,6 +7,7 @@ dmg=0
 notarize=0
 release_artifact=0
 wmo=0
+universal=0
 version_supplied=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CURRENT_VERSION="$(
@@ -27,6 +28,7 @@ while [[ $# -gt 0 ]]; do
     --notarize) notarize=1 ;;
     --release-artifact) release_artifact=1; dmg=1; notarize=1 ;;
     --wmo) wmo=1 ;;
+    --universal) universal=1 ;;
     --version)
       if [[ $# -lt 2 || "$2" == --* ]]; then
         echo "error: --version requires a value" >&2
@@ -37,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "usage: $0 [--run] [--install] [--dmg] [--notarize] [--release-artifact] [--wmo] [--version VERSION]" >&2
+      echo "usage: $0 [--run] [--install] [--dmg] [--notarize] [--release-artifact] [--wmo] [--universal] [--version VERSION]" >&2
       exit 64
       ;;
   esac
@@ -53,6 +55,10 @@ if [[ "$run" -eq 1 && "$install" -ne 1 ]]; then
 fi
 if [[ "$notarize" -eq 1 && "$dmg" -ne 1 ]]; then
   echo "error: --notarize requires --dmg" >&2
+  exit 64
+fi
+if [[ "$universal" -eq 1 && "$release_artifact" -eq 1 ]]; then
+  echo "error: --universal is for local builds only" >&2
   exit 64
 fi
 if [[ "$release_artifact" -eq 1 ]]; then
@@ -91,6 +97,15 @@ fi
 
 MENU_HELPER="$ROOT/src/menu-helper"
 SWIFT_TARGET="$ROOT/target/swift"
+if [[ "$universal" -eq 1 ]]; then
+  if [[ "$(uname -m)" != arm64 ]]; then
+    echo "error: --universal requires an Apple silicon build host" >&2
+    exit 64
+  fi
+  # Multi-architecture Xcode builds need whole-module dependency outputs.
+  wmo=1
+  SWIFT_TARGET="$ROOT/target/swift-universal"
+fi
 APP="$SWIFT_TARGET/Automic Vault.app"
 DMG="$SWIFT_TARGET/Automic-Vault-$VERSION.dmg"
 DMG_STAGE="$SWIFT_TARGET/dmg"
@@ -169,6 +184,11 @@ swift_build_args=(
   --arch arm64
   --sdk "$MACOS_SDK_PATH"
 )
+if [[ "$universal" -eq 1 ]]; then
+  swift_build_args+=(--arch x86_64)
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" --target x86_64-apple-darwin \
+    --bin av --bin av-gpg --bin av-brew-stub --bin av-proxy-helper
+fi
 if [[ "$wmo" -eq 1 ]]; then
   swift_build_args+=(-Xswiftc -whole-module-optimization)
 else
@@ -287,10 +307,20 @@ fi
 sign_code "${codesign_args[@]}" --identifier com.automicvault.launcher-bundle-runner "$RESOURCES/AutomicVaultLauncher"
 sign_code "${codesign_args[@]}" --identifier com.automicvault.varlock-plugin-helper "$RESOURCES/AutomicVaultVarlockPlugin"
 assert_no_embedded_entitlements "$RESOURCES/AutomicVaultVarlockPlugin"
-cp "$ROOT/target/release/av" "$MACOS/av"
-cp "$ROOT/target/release/av-gpg" "$MACOS/av-gpg"
-cp "$ROOT/target/release/av-brew-stub" "$MACOS/av-brew-stub"
-cp "$ROOT/target/release/av-proxy-helper" "$MACOS/av-proxy-helper"
+if [[ "$universal" -eq 1 ]]; then
+  for tool in av av-gpg av-brew-stub av-proxy-helper; do
+    xcrun lipo -create "$ROOT/target/release/$tool" "$ROOT/target/x86_64-apple-darwin/release/$tool" \
+      -output "$MACOS/$tool"
+  done
+  for executable in "$MACOS"/* "$RESOURCES/AutomicVaultLauncher" "$RESOURCES/AutomicVaultVarlockPlugin"; do
+    xcrun lipo -verify_arch arm64 x86_64 "$executable"
+  done
+else
+  cp "$ROOT/target/release/av" "$MACOS/av"
+  cp "$ROOT/target/release/av-gpg" "$MACOS/av-gpg"
+  cp "$ROOT/target/release/av-brew-stub" "$MACOS/av-brew-stub"
+  cp "$ROOT/target/release/av-proxy-helper" "$MACOS/av-proxy-helper"
+fi
 sign_code "${codesign_args[@]}" --identifier com.automicvault.av "$MACOS/av"
 sign_code "${codesign_args[@]}" --identifier com.automicvault.av-gpg "$MACOS/av-gpg"
 sign_code "${codesign_args[@]}" --identifier com.automicvault.av-brew-stub "$MACOS/av-brew-stub"

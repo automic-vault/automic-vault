@@ -29,12 +29,19 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", proxy_info.display());
 
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => panic!("unsupported macOS architecture: {other}"),
+    };
     let object = out.join("xpc_shim.o");
     let library = out.join("libav_xpc_shim.a");
 
     assert!(
         Command::new("cc")
             .args([
+                "-arch",
+                arch,
                 "-fblocks",
                 "-c",
                 "src/menu-helper/Sources/CApprovalXPC/ApprovalXPC.c",
