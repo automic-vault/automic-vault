@@ -303,3 +303,65 @@ fn temp_dir() -> PathBuf {
         .as_nanos();
     std::env::temp_dir().join(format!("av-doctor-cli-{nanos}"))
 }
+
+#[test]
+fn doctor_checks_the_node_interpreter_even_when_the_npm_launcher_is_first() {
+    let root = temp_dir();
+    let stubs = root.join("stubs");
+    let pinned = root.join("versions/node/v24.20.0/bin");
+    let active = root.join("versions/node/v22.16.0/bin");
+    fs::create_dir_all(&stubs).unwrap();
+    for dir in [&pinned, &active] {
+        fs::create_dir_all(dir).unwrap();
+        executable(&dir.join("npm"));
+        executable(&dir.join("node"));
+    }
+    let harden = av(&root)
+        .env("AUTOMIC_VAULT_TEST_ENV_WRAPPER_TARGET_DIR", &pinned)
+        .args(["harden", "node", "--yes"])
+        .output()
+        .unwrap();
+    assert!(harden.status.success(), "{}", stderr(&harden));
+    let original = fs::read(stubs.join("npm")).unwrap();
+    let check = |dirs: &[&Path]| {
+        let output = av(&root)
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env("NVM_BIN", &pinned)
+            .args(["doctor", "node", "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let issues = &report["results"][0]["issues"];
+        assert_eq!(
+            output.status.code(),
+            Some(if issues.as_array().unwrap().is_empty() {
+                0
+            } else {
+                1
+            })
+        );
+        issues.clone()
+    };
+    let shadowed = check(&[&active, &stubs]);
+    assert_eq!(shadowed[0]["kind"], "stub_not_first_on_path");
+    assert!(
+        shadowed[0]["remediation"]
+            .as_str()
+            .unwrap()
+            .contains("nvm use v24.20.0")
+    );
+    let mixed = check(&[&stubs, &active]);
+    assert_eq!(mixed[0]["kind"], "npm_node_mismatch");
+    assert_eq!(
+        mixed[0]["resolved_path"],
+        active.join("node").display().to_string()
+    );
+    assert_eq!(
+        mixed[0]["target_path"],
+        pinned.join("npm").display().to_string()
+    );
+    assert_eq!(check(&[&stubs])[0]["kind"], "npm_node_mismatch");
+    assert_eq!(check(&[&stubs, &pinned]), serde_json::json!([]));
+    assert_eq!(fs::read(stubs.join("npm")).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
+}

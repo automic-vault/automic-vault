@@ -911,6 +911,36 @@ fn manual_stub_repair(hardener: &str, command: &HardenerCommand, stub: &str) -> 
     )
 }
 
+// nvm installs npm in <NVM_DIR>/versions/node/vX.Y.Z/bin. Use the
+// embedded path only for diagnostics, never NVM_BIN or a PATH-selected npm.
+fn nvm_installation(command: &HardenerCommand) -> Option<(&Path, &str)> {
+    if command.name != "npm" {
+        return None;
+    }
+    let bin = Path::new(&command.target_path).parent()?;
+    let version = bin.parent()?;
+    if bin.file_name()? != "bin" || !version.parent()?.ends_with("versions/node") {
+        return None;
+    }
+    let version = version.file_name()?.to_str()?;
+    let number = version.strip_prefix('v')?;
+    let mut parts = number.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some((bin, version))
+}
+
+fn nvm_recovery(bin: &Path, version: &str) -> String {
+    format!(
+        "The npm launcher pins {0}/npm. Changing PATH does not retarget it, and rerunning `av harden node` retains an existing executable Target. In a subshell, run `nvm use {version}`, verify NVM_BIN is {0}, put /usr/local/bin first on PATH and check `av doctor node` before using `/usr/local/bin/npm`. See https://github.com/automic-vault/automic-vault/blob/main/docs/npm-version-managers.md for the procedure.",
+        bin.display()
+    )
+}
+
 fn path_issue(command: &HardenerCommand, path: &OsStr) -> Option<DoctorIssue> {
     let stub = command.stub_path.as_deref()?;
     if Path::new(stub).file_name().and_then(|name| name.to_str()) != Some(command.name.as_str()) {
@@ -924,7 +954,29 @@ fn path_issue(command: &HardenerCommand, path: &OsStr) -> Option<DoctorIssue> {
         .as_deref()
         .is_some_and(|resolved| same_path(Path::new(stub), resolved))
     {
-        return None;
+        let (bin, version) = nvm_installation(command)?;
+        let expected = bin.join("node");
+        let node = resolve("node", path);
+        if node
+            .as_deref()
+            .is_some_and(|node| same_path(node, &expected))
+        {
+            return None;
+        }
+        return Some(DoctorIssue {
+            kind: "npm_node_mismatch",
+            command: Some(command.name.clone()),
+            message: format!(
+                "The npm launcher is first, but Node selected via PATH is {}. Expected {} for the pinned nvm installation.",
+                node.as_deref()
+                    .map_or_else(|| "missing".to_string(), |path| path.display().to_string()),
+                expected.display()
+            ),
+            remediation: nvm_recovery(bin, version),
+            stub_path: Some(stub.to_string()),
+            target_path: Some(command.target_path.clone()),
+            resolved_path: node.map(|path| path.display().to_string()),
+        });
     }
     let resolved_path = resolved.map(|path| path.display().to_string());
     let message = match &resolved_path {
@@ -941,7 +993,9 @@ fn path_issue(command: &HardenerCommand, path: &OsStr) -> Option<DoctorIssue> {
         kind: "stub_not_first_on_path",
         command: Some(command.name.clone()),
         message,
-        remediation: if command.name == "npm" {
+        remediation: if let Some((bin, version)) = nvm_installation(command) {
+            nvm_recovery(bin, version)
+        } else if command.name == "npm" {
             format!(
                 "The npm launcher pins {}. Changing PATH or running nvm use does not retarget it, and rerunning `av harden node` retains an existing executable Target. Putting the launcher first restores that pinned version, not the selected nvm version. Keep the pinned Target installed; see https://github.com/automic-vault/automic-vault/blob/main/docs/npm-version-managers.md for recovery and explicit authenticated use.",
                 command.target_path

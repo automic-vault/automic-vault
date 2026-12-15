@@ -22,6 +22,35 @@ the pinned Target. To identify it, inspect the generated launcher at
 installed intervention; it does not prove that a different npm invocation uses
 that route.
 
+## Restore the pinned pair for one operation
+
+An npm script that starts with `#!/usr/bin/env node` uses the first Node on
+PATH. Even when the launcher comes first, that interpreter can belong to a
+different installation. For a Target under `versions/node/vX.Y.Z/bin`, Doctor
+reports `npm_node_mismatch` if it cannot resolve the sibling Node through PATH.
+
+After `nvm use`, you can run the pinned pair in a subshell and keep your
+project's selected version in the parent shell. First check that you trust the
+original installation. Replace the example version and directory below with
+the exact ones from the pinned Target.
+
+```sh
+(
+  nvm use v24.20.0 || exit 1
+  [ "${NVM_BIN:-}" = "$HOME/.nvm/versions/node/v24.20.0/bin" ] || exit 1
+  export PATH="/usr/local/bin:$NVM_BIN:$PATH"
+  /usr/local/bin/av doctor node || exit 1
+  /usr/local/bin/npm --version
+)
+```
+
+If Doctor passes, repeat the block with the intended npm command in place
+of `--version`. If another Node in `/usr/local/bin` wins, the check stops the
+block. Leave that installation intact. This procedure preserves npm Gate
+policy and checks paths only. It cannot verify the contents of an nvm
+installation. For authenticated commands the token can reach child processes,
+including lifecycle scripts.
+
 ## Use another Node version for one authenticated operation
 
 You can leave the existing launcher, Secret, and npm Gate policy in place and
