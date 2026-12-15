@@ -24,7 +24,8 @@ private let periodicDetectorScanInterval: TimeInterval = 5 * 60
 private let scanQueue = DispatchQueue(label: "com.automicvault.av2.scan")
 private let temporaryAccessGrantCollapseDelay: TimeInterval = 5
 private let updateCheckInterval: Duration = .seconds(24 * 60 * 60)
-private var toastWindows: [NSWindow] = []
+private var activeToast: NSWindow?
+private var pendingToasts = AutomaticAccessToastQueue()
 private var temporaryAccessGrantStripFrame: NSRect?
 
 private enum AutomaticApprovalFlashSide {
@@ -15770,11 +15771,37 @@ private func shouldAnimateTemporaryAccessGrantPanelTransition(
 
 @MainActor
 private func reanchorToastWindows(below frame: NSRect, visibleFrame: NSRect) {
-    for window in toastWindows where window.isVisible {
+    if let window = activeToast, window.isVisible {
         window.setFrame(
             autoApprovalToastFrame(anchor: frame, visibleFrame: visibleFrame, size: window.frame.size),
             display: true
         )
+    }
+}
+
+// Only presentation waits. The menu and Authorization History update immediately.
+// Bound the backlog to two display intervals and prioritize policy denials.
+private struct AutomaticAccessToastQueue {
+    private var pending: [AutoApprovalRecord] = []
+
+    mutating func enqueue(_ record: AutoApprovalRecord) {
+        if pending.count == 2 { pending.removeFirst() }
+        pending.append(record)
+    }
+
+    mutating func next(now: Date, feedback: AutomaticApprovalFeedback) -> AutoApprovalRecord? {
+        pending.removeAll { feedback != .notification || now.timeIntervalSince($0.date) > 12 }
+        return pending.isEmpty ? nil : pending.removeFirst()
+    }
+}
+
+@MainActor
+private func dismissAutomaticAccessToast(_ window: NSWindow, below button: NSStatusBarButton?) {
+    guard activeToast === window else { return }
+    activeToast = nil
+    window.orderOut(nil)
+    if let next = pendingToasts.next(now: Date(), feedback: automaticApprovalFeedback()) {
+        showAutomaticAccessToast(next, below: button)
     }
 }
 
@@ -15784,6 +15811,15 @@ private func showAutomaticAccessToast(
     below button: NSStatusBarButton?
 ) {
     guard let button, let statusWindow = button.window else { return }
+    if let current = activeToast {
+        if record.wasDenied {
+            // Never delay a denial behind a success notification.
+            current.orderOut(nil)
+        } else {
+            pendingToasts.enqueue(record)
+            return
+        }
+    }
     let anchor = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
     let window = NSPanel(
         contentRect: .zero,
@@ -15791,11 +15827,8 @@ private func showAutomaticAccessToast(
         backing: .buffered,
         defer: false
     )
-    let hostingView = NSHostingView(rootView: AutomaticAccessToastView(record: record) { [weak window] in
-        if let window {
-            window.orderOut(nil)
-            toastWindows.removeAll { $0 === window }
-        }
+    let hostingView = NSHostingView(rootView: AutomaticAccessToastView(record: record) { [weak window, weak button] in
+        if let window { dismissAutomaticAccessToast(window, below: button) }
     })
     let size = installPanelContent(hostingView, in: window)
     let visibleFrame = statusWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
@@ -15811,21 +15844,21 @@ private func showAutomaticAccessToast(
     window.backgroundColor = .clear
     window.hasShadow = true
     window.alphaValue = 0
-    toastWindows.append(window)
+    activeToast = window
     window.orderFront(nil)
     NSAnimationContext.runAnimationGroup { context in
         context.duration = 0.15
         window.animator().alphaValue = 1
     }
 
-    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak window, weak button] in
+        guard let window, activeToast === window else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.25
             window.animator().alphaValue = 0
         }, completionHandler: {
             Task { @MainActor in
-                window.orderOut(nil)
-                toastWindows.removeAll { $0 === window }
+                dismissAutomaticAccessToast(window, below: button)
             }
         })
     }
@@ -20624,6 +20657,21 @@ private func runMenuStatusSelfCheck() -> Int32 {
             detail: recordedApproval.detail
         )
     }
+    var queue = AutomaticAccessToastQueue()
+    let second = automaticAccessRecord(retrospectiveRecord("Approved"))
+    let third = automaticAccessRecord(retrospectiveRecord("Approved"))
+    let now = restoredApproval.date
+    queue.enqueue(restoredApproval)
+    queue.enqueue(second)
+    queue.enqueue(third)
+    guard queue.next(now: now, feedback: .notification)?.accessRequestID == second.accessRequestID,
+          queue.next(now: now, feedback: .notification)?.accessRequestID == third.accessRequestID,
+          queue.next(now: now, feedback: .notification) == nil else { return 1 }
+    queue.enqueue(second)
+    guard queue.next(now: now.addingTimeInterval(13), feedback: .notification) == nil else { return 1 }
+    queue.enqueue(third)
+    guard queue.next(now: now, feedback: .none) == nil,
+          queue.next(now: now, feedback: .notification) == nil else { return 1 }
     let policyDenial = retrospectiveRecord("Denied")
     guard automaticAccessRecord(policyDenial).launcherIconPath == "/Applications/Codex.app",
           restoredApproval.launcherIconPath == "/Applications/Codex.app"
