@@ -319,30 +319,46 @@ fn fd_injection_can_use_the_highest_descriptor_under_the_process_limit() {
     fs::create_dir_all(&keychain).unwrap();
     fs::write(keychain.join("FOO"), "exact value\n").unwrap();
     fs::write(keychain.join("BAR"), "second").unwrap();
-    let output = Command::new("/bin/sh")
-        .args([
-            "-c",
-            "ulimit -n 32 || exit; exec 3<&- 4<&- 5<&- 31<&-; exec \"$@\"",
-            "inject-fd-limit-test",
-            env!("CARGO_BIN_EXE_av"),
-            "inject",
-            "--mode=fd",
-            "+FOO:31",
-            "+BAR:5",
-            "--",
-            "/bin/cat",
-            "/dev/fd/31",
-            "/dev/fd/5",
-        ])
-        .env("AUTOMIC_VAULT_TEST_KEYCHAIN_DIR", &keychain)
-        .output()
-        .unwrap();
+    // macOS can reject dup2 to FD 31 even with RLIMIT_NOFILE=32. Use a
+    // limit where the last slot is allocatable, and test both sides of it.
+    let run = |fd: i32| {
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                "ulimit -n 64 || exit; exec 3<&- 4<&- 5<&- 63<&-; exec \"$@\"",
+                "inject-fd-limit-test",
+                env!("CARGO_BIN_EXE_av"),
+                "inject",
+                "--mode=fd",
+                &format!("+FOO:{fd}"),
+                "+BAR:5",
+                "--",
+                "/bin/cat",
+                &format!("/dev/fd/{fd}"),
+                "/dev/fd/5",
+            ])
+            .env("AUTOMIC_VAULT_TEST_KEYCHAIN_DIR", &keychain)
+            .output()
+            .unwrap()
+    };
+    let output = run(63);
     if unsafe { libc::geteuid() } != 0 {
         assert!(output.status.success(), "{}", stderr(&output));
         assert_eq!(output.stdout, b"exact value\nsecond");
         assert!(output.stderr.is_empty(), "{}", stderr(&output));
     } else {
         assert!(!output.status.success());
+    }
+
+    let unavailable = run(64);
+    assert!(!unavailable.status.success());
+    assert!(unavailable.stdout.is_empty());
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            stderr(&unavailable).contains("file descriptor 64"),
+            "{}",
+            stderr(&unavailable)
+        );
     }
     fs::remove_dir_all(home).unwrap();
 }
