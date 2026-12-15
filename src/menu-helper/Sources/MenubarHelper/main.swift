@@ -12876,8 +12876,12 @@ private func approvalProcessScriptOperand(path: String, arguments: [String]) -> 
     return arguments[1]
 }
 
+private var approvalTargetComparisons = ApprovalTargetComparisons()
+
 private struct ApprovalProcessSecurity {
     let nodes: [ApprovalProcessSecurityNode]
+    var observation: ApprovalTargetObservation?
+    var targetWarning: String?
 }
 
 private func isAutomicVaultSigned(
@@ -12928,6 +12932,9 @@ private func approvalProcessIdentities(
 }
 
 private func mutableCodeExplanation(path: String) -> String? {
+    if path.hasPrefix("/"), URL(fileURLWithPath: path).resolvingSymlinksInPath().path == "/usr/bin/env" {
+        return "env can select another executable through PATH"
+    }
     let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
     if ["node", "nodejs", "deno", "bun"].contains(name) {
         return "Executes mutable JavaScript and dependencies"
@@ -12996,6 +13003,7 @@ private func approvalTargetPID(
     })?.pid
 }
 
+@MainActor
 private func approvalProcessSecurity(
     request: ApprovalRequest,
     gateClientPID: pid_t,
@@ -13036,7 +13044,12 @@ private func approvalProcessSecurity(
     // Ancestors above the Launcher are context only, not Target candidates.
     let launcherIndex = identities.firstIndex { $0.pid == launcher?.pid }
     let targetCandidates = launcherIndex.map { Array(identities[...$0]) } ?? identities
-    let liveTargetPID = approvalTargetPID(
+    // A not-yet-started executable can share a path with a running ancestor.
+    // Inspect the selected file for injection, never that other process.
+    let pendingInjection = ["inject", "inject-fd"].contains(request.op)
+        && !request.keys.isEmpty && targetPID == nil && request.credentialParent == nil
+        && request.sshPeer == nil
+    let liveTargetPID = pendingInjection ? nil : approvalTargetPID(
         explicitPID: targetPID,
         dockerPID: request.credentialParent?.pid,
         targetPath: targetPath,
@@ -13091,12 +13104,40 @@ private func approvalProcessSecurity(
         )
     }
 
+    var observation: ApprovalTargetObservation?
+    var warning: String?
     if liveTargetPID == nil, !request.target.isEmpty {
-        let signing = executableSigningInfo(path: request.target)
+        var status: OSStatus?
+        let signing = pendingInjection && !request.target.hasPrefix("/") ? nil :
+            executableSigningInfo(path: request.target, validationFailure: { status = $0 })
         let result = approvalProcessPosture(
             signing: signing,
             mutableCode: mutableCodeExplanation(path: request.target)
         )
+        if pendingInjection {
+            if request.target.hasPrefix("/") {
+                let team = signing.flatMap { $0.isAdHoc || $0.teamIdentifier == "unknown" ? nil : $0.teamIdentifier }
+                let target = ApprovalTargetObservation(
+                    launcherRequirement: launcher?.designatedRequirement ?? "", path: request.target, team: team
+                )
+                observation = target
+                var reasons = approvalTargetComparisons.changes(for: target)
+                reasons += target.writableLocations.map { "Your account can write to " + escapedSecurityPath($0) }
+                if result.0 != .meetsRequirements || !reasons.isEmpty {
+                    var lines = [escapedSecurityPath(target.path)]
+                    if !target.resolvedPath.utf8.elementsEqual(target.path.utf8) {
+                        lines.append("Resolves to " + escapedSecurityPath(target.resolvedPath))
+                    }
+                    lines.append(status == errSecCSUnsigned ? "The Target is unsigned." : result.1)
+                    if let team { lines.append("Signing team " + escapedSecurityPath(team)) }
+                    lines += reasons
+                    lines.append("Helpers and interpreters selected through PATH can receive Secrets. The Target’s signature does not verify them.")
+                    warning = lines.joined(separator: "\n")
+                }
+            } else {
+                warning = "The Target has a relative path. Automic Vault cannot verify its location.\n" + escapedSecurityPath(request.target)
+            }
+        }
         nodes.insert(ApprovalProcessSecurityNode(
             pid: nil,
             path: request.target,
@@ -13109,7 +13150,7 @@ private func approvalProcessSecurity(
             )
         ), at: 0)
     }
-    return ApprovalProcessSecurity(nodes: nodes)
+    return ApprovalProcessSecurity(nodes: nodes, observation: observation, targetWarning: warning)
 }
 
 private func approvalProcessChain(pid: pid_t) -> String? {
@@ -13498,12 +13539,13 @@ private func liveCodeIdentity(pid: pid_t) -> Data? {
     return liveProcessSigningInformation(pid: pid)?.information[kSecCodeInfoUnique] as? Data
 }
 
-private func verifiedExecutableInformation(path: String) -> (code: SecStaticCode, information: [CFString: Any])? {
+private func verifiedExecutableInformation(path: String, validationFailure: (OSStatus) -> Void = { _ in }) -> (code: SecStaticCode, information: [CFString: Any])? {
     var staticCode: SecStaticCode?
     guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
-          let staticCode,
-          SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess
-    else {
+          let staticCode else { return nil }
+    let status = SecStaticCodeCheckValidity(staticCode, [], nil)
+    guard status == errSecSuccess else {
+        validationFailure(status)
         return nil
     }
 
@@ -13518,7 +13560,11 @@ private func verifiedExecutableInformation(path: String) -> (code: SecStaticCode
 }
 
 private func executableSigningInfo(path: String) -> LiveSigningInfo? {
-    guard let (staticCode, dictionary) = verifiedExecutableInformation(path: path),
+    executableSigningInfo(path: path, validationFailure: { _ in })
+}
+
+private func executableSigningInfo(path: String, validationFailure: (OSStatus) -> Void) -> LiveSigningInfo? {
+    guard let (staticCode, dictionary) = verifiedExecutableInformation(path: path, validationFailure: validationFailure),
           let requirementValue = dictionary[kSecCodeInfoDesignatedRequirement] else { return nil }
     let requirement = requirementValue as! SecRequirement
     guard let requirementText = requirementString(requirement) else { return nil }
@@ -14339,6 +14385,7 @@ private func showApprovalAlert(
                         request: request,
                         classification: classification,
                         hasSecurityWarning: automaticApprovalExplanation != nil || blessing != nil
+                            || processSecurity.targetWarning != nil
                     ),
                     details: content.sections.map { section in
                         ApprovalDetailSection(
@@ -14410,6 +14457,10 @@ private func showApprovalAlert(
         Task { @MainActor in
             (NSApp.delegate as? AppDelegate)?.configureLauncher(from: record)
         }
+    }
+    if let observation = processSecurity.observation,
+       [.approved, .alwaysApproved, .temporaryWriteAccess].contains(result) {
+        approvalTargetComparisons.rememberApproval(observation)
     }
     return result
 }
@@ -14524,6 +14575,11 @@ private func approvalPromptSections(
         ])
     }
 
+    if let warning = processSecurity.targetWarning {
+        sections.insert(ApprovalPromptSection("Review the Target", "exclamationmark.triangle", [
+            ApprovalPromptRow("Target", warning)
+        ]), at: 0)
+    }
     if !request.keys.isEmpty {
         sections.insert(ApprovalPromptSection(
             "Secret Values",
@@ -14922,6 +14978,20 @@ private struct ApprovalPromptRequestView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let warning = content.processSecurity.targetWarning {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Review the Target", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline)
+                    Text(verbatim: warning)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(.orange.opacity(0.12))
+                .accessibilityElement(children: .combine)
+            }
             ApprovalPromptCommandView(content: content)
                 .padding(18)
             Divider()
@@ -17703,6 +17773,7 @@ private func runApprovalSelfCheck() -> Int32 {
 
     let avSigning = SigningInfo(identifier: "com.automicvault.av", teamIdentifier: "TEAM")
     func awsRequest(
+        target: String = "/opt/homebrew/bin/aws",
         keys: [String] = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
         args: [String] = ["s3", "ls"],
         shebangScript: String? = nil,
@@ -17714,7 +17785,7 @@ private func runApprovalSelfCheck() -> Int32 {
         ApprovalRequest(
             op: "inject",
             keys: keys,
-            target: "/opt/homebrew/bin/aws",
+            target: target,
             args: args,
             cwd: "/tmp",
             replaceExistingEnv: replaceExistingEnv,
@@ -17785,6 +17856,29 @@ private func runApprovalSelfCheck() -> Int32 {
         capabilities: [:],
         launchers: []
     )
+    let substituted = awsRequest(target: "/tmp/shadow/aws")
+    let delegated = substituted.keys.map {
+        DirectAccessRule(secretName: $0, launcher: BlessedScriptLauncher(
+            bundleIdentifier: blockedLauncher.identifier, requirement: blockedLauncher.designatedRequirement
+        ))
+    }
+    // A substituted executable cannot inherit this Tool route or Blessing.
+    // An explicit Direct Access Rule authorizes these Secrets for any Target.
+    guard matchingSecretGateDefinition(request: substituted, signing: avSigning, descriptors: [awsDescriptor]) == nil,
+          !blessedScriptMatches(
+              blessedScript,
+              request: awsRequest(target: substituted.target, shebangScript: "/tmp/script", scriptData: Data("script".utf8)),
+              approval: ScriptApproval(path: "/tmp/script", checksum: "checksum"),
+              launcher: blockedLauncher
+          ),
+          matchingDirectAccessLauncher(
+              request: substituted, configuredGate: nil, trustedAVGateClient: true,
+              launchers: [blockedLauncher], rules: delegated
+          )?.designatedRequirement == blockedLauncher.designatedRequirement,
+          mutableCodeExplanation(path: "/usr/bin/env") != nil,
+          mutableCodeExplanation(path: "/usr/bin/./env") != nil,
+          phoneApprovalRisks(request: substituted, classification: .readOnly, hasSecurityWarning: true) == [.securityWarning]
+    else { return 1 }
     guard blessedScriptCanAutoApprove(
         blessedScript,
         request: readOnlyAws,
