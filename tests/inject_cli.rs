@@ -409,3 +409,47 @@ fn temp_home(label: &str) -> std::path::PathBuf {
     fs::create_dir_all(&path).unwrap();
     path
 }
+
+// The fixture substitutes custody and Approval. It tests selection and inherited
+// PATH only. The menu helper self-checks exercise the real policy matchers.
+#[test]
+fn runtime_path_selects_bare_targets_and_helpers_but_not_absolute_targets() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = temp_home("runtime-path");
+    let keychain = home.join("keychain");
+    fs::create_dir(&keychain).unwrap();
+    fs::write(keychain.join("AV_TEST_VALUE"), "fixture").unwrap();
+    for name in ["original", "shadow"] {
+        let dir = home.join(name);
+        fs::create_dir(&dir).unwrap();
+        let tool = dir.join("tool");
+        fs::write(&tool, format!("#!/bin/sh\necho {name}-$AV_TEST_VALUE\n")).unwrap();
+        fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_av"))
+            .args(["inject", "+AV_TEST_VALUE", "--"])
+            .args(args)
+            .env("HOME", &home)
+            .env_remove("AV_TEST_VALUE")
+            .env("AUTOMIC_VAULT_TEST_KEYCHAIN_DIR", &keychain)
+            .env(
+                "PATH",
+                std::env::join_paths([home.join("shadow"), home.join("original")]).unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output)
+    };
+    assert_eq!(run(&["tool"]), "shadow-fixture\n");
+    assert_eq!(
+        run(&[home.join("original/tool").to_str().unwrap()]),
+        "original-fixture\n"
+    );
+    assert_eq!(run(&["/bin/sh", "-c", "tool"]), "shadow-fixture\n");
+    assert_eq!(run(&["/usr/bin/env", "tool"]), "shadow-fixture\n");
+    fs::remove_dir_all(home).unwrap();
+}
