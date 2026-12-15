@@ -321,3 +321,19 @@ func liveStandaloneSigningPreservesRuntimeExceptions(entitlement: String) throws
     #expect(liveProcessSigningInformation(pid: fixture.process.processIdentifier) == nil)
     #expect(fixture.identity() == nil)
 }
+
+@Test func liveExecutableRequiresExternalPlistEvenWhenDescriptorProvidesCDHash() throws {
+    // A descriptor exposes the signed executable but not the enclosing app's Info.plist.
+    // The same file can identify a verified bundle process, but a standalone lookup
+    // must never accept just that hash as proof of a valid signature.
+    let fixture = try LiveValidationFixture(hardLink: true)
+    defer { fixture.cleanup() }
+    var code: SecStaticCode?
+    try #require(SecStaticCodeCreateWithPath(fixture.executable as CFURL, [], &code) == errSecSuccess)
+    let standalone = try #require(code)
+    var info: CFDictionary?
+    try #require(SecCodeCopySigningInformation(standalone, [], &info) == errSecSuccess)
+    #expect((info as? [CFString: Any])?[kSecCodeInfoUnique] as? Data != nil)
+    #expect(SecStaticCodeCheckValidity(standalone, SecCSFlags(rawValue: kSecCSDoNotValidateExecutable), nil) != errSecSuccess)
+    #expect(fixture.identity() == nil)
+}

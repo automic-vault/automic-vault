@@ -80,6 +80,10 @@ public func liveExecutableCodeIdentity(pid: pid_t, executableURL: URL) -> Data? 
     guard let live = liveProcessSigningInformation(pid: pid),
           let liveHash = live.information[kSecCodeInfoUnique] as? Data else { return nil }
     let diskHash = withExecutableCode(at: executableURL, offset: live.offset) { code -> Data? in
+        // Security can log errSecCSInfoPlistFailed (-67030) here even on success:
+        // /dev/fd exposes the executable without the app's external Info.plist.
+        // Only compare the CDHash. The live check above must still validate signed
+        // metadata, and standalone signature failures remain fatal (see #457).
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess else { return nil }
         return (info as? [CFString: Any])?[kSecCodeInfoUnique] as? Data
