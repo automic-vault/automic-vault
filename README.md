@@ -29,7 +29,7 @@ a protected credential.
 
 ## Quickstart
 
-Requires macOS 14.4 or later.
+Requires macOS 14.4 or later. See also [Uninstall Automic Vault](docs/uninstall.md).
 
 Download the [latest release], or install with Homebrew:
 
