@@ -127,3 +127,26 @@ other than validated CLI-only casks. For an existing hardened installation, run
 `/opt/homebrew/bin/brew`, then run `av harden brew` again. Homebrew is
 user-writable between those commands; do not run hardened tools or expose
 credentials through them during that migration window.
+
+## Literal placeholders during installation
+
+If a formula install fails with a path such as `{{HOMEBREW_PREFIX}}/lib/gio/modules`
+or `{{pkgetc}}/cert.pem`, check the Homebrew version and update through the
+protected launcher.
+
+```sh
+/usr/local/bin/brew --version
+/usr/local/bin/brew update
+/usr/local/bin/brew --version
+```
+
+Homebrew 6.0.7 treats these post-install paths as relative to the current
+directory. Homebrew [added path expansion](https://github.com/Homebrew/brew/commit/6b0a4ddc0029460fafcc046db0378fa7bff8ba80)
+in 6.0.8. Retry the original install after updating. Leave directory ownership
+and permissions intact. Granting the `automic` account write access to your
+working directory would let Homebrew create a directory with the literal
+placeholder name.
+
+If the error persists, include both version outputs, the formula name and the
+failing step from the verbose install log in your report. Redact private paths
+and credentials before sharing.
