@@ -2171,7 +2171,10 @@ private func accessRequestRecord(
     reason: String,
     launcher: LauncherIdentity?
 ) -> AccessRequestRecord {
-    AccessRequestRecord(
+    if approvalSource == "Auto", decision == "Approved" {
+        request.timing.record(.automaticApproval)
+    }
+    return AccessRequestRecord(
         id: id,
         date: Date(),
         tool: autoApprovalToolName(request),
@@ -2546,6 +2549,7 @@ private final class SSHAgentPeer: Sendable {
 }
 
 private struct ApprovalRequest {
+    let timing = ApprovalTiming()
     let op: String
     let keys: [String]
     let target: String
@@ -3147,7 +3151,7 @@ private func evaluateLauncherDenial(
         launcher: launchers.first { $0.designatedRequirement == denial.launcherRequirement })
 }
 
-private enum ApprovalDecision: Equatable {
+enum ApprovalDecision: String {
     case canceled
     case interrupted
     case denied
@@ -5880,6 +5884,7 @@ private final class ApprovalServer: @unchecked Sendable {
                 }
                 let cachedDecision = self.transientApprovals.decision(for: transientApproval)
                 if let decision = cachedDecision {
+                    request.timing.record(decision == .denied ? .reusedDenial : .reusedApproval)
                     if decision == .denied {
                         _ = self.onAccessRequest(accessRequestRecord(
                             request: request,
@@ -6284,6 +6289,7 @@ private final class ApprovalServer: @unchecked Sendable {
                     agentTaskContext: agentTaskContext,
                     classification: classification
                 ) { _ in
+                    request.timing.record(.temporaryGrant)
                     let accessRequestID = UUID()
                     let record = accessRequestRecord(
                         id: accessRequestID,
@@ -13950,6 +13956,7 @@ private enum ActiveApprovalPrompt {
     static func abort() {
         abortGeneration += 1
         NotificationCenter.default.post(name: approvalPresentationDidAbort, object: nil)
+        current?.timing.record(.presentationAborted)
         current?.resolve(.canceled)
         HumanApprovalQueue.shared.cancelAllPending()
     }
@@ -13960,7 +13967,7 @@ func abortActiveApprovalPrompt() {
     ActiveApprovalPrompt.abort()
 }
 
-enum ApprovalDecisionSource {
+enum ApprovalDecisionSource: String {
     case standardMac
     case touchID
     case phone
@@ -13977,7 +13984,10 @@ private final class ApprovalPromptState: @unchecked Sendable {
     var presentationToken: UUID?
     weak var cancellation: ApprovalCancellation?
 
-    init(continuation: CheckedContinuation<ApprovalDecision, Never>, panel: NSPanel) {
+    let timing: ApprovalTiming
+
+    init(continuation: CheckedContinuation<ApprovalDecision, Never>, panel: NSPanel, timing: ApprovalTiming = ApprovalTiming()) {
+        self.timing = timing
         self.continuation = continuation
         self.panel = panel
     }
@@ -14039,6 +14049,7 @@ private final class ApprovalPromptState: @unchecked Sendable {
             panel?.orderOut(nil)
             panel?.contentView = nil // Tear down any pending embedded biometric attempt.
         }
+        timing.resolved(finalResult, source: source)
         continuation?.resume(returning: finalResult)
         continuation = nil
         return true
@@ -14146,6 +14157,7 @@ private func showApprovalAlert(
 
     let startGeneration = ActiveApprovalPrompt.abortGeneration
     let queueToken = UUID()
+    request.timing.record(.queued)
     let acquired = await HumanApprovalQueue.shared.acquire(
         id: queueToken,
         isCanceled: { cancellation?.isCanceled == true },
@@ -14160,6 +14172,7 @@ private func showApprovalAlert(
     )
     cancellation?.stopObserving(id: queueToken)
     guard acquired else {
+        request.timing.record(.queueCanceled)
         return terminalApprovalDecision(.canceled, cancellation: cancellation)
     }
     defer {
@@ -14171,15 +14184,18 @@ private func showApprovalAlert(
     guard cancellation?.isCanceled != true,
           ActiveApprovalPrompt.abortGeneration == startGeneration
     else {
+        request.timing.record(ActiveApprovalPrompt.abortGeneration == startGeneration ? .queueCanceled : .presentationAborted)
         return terminalApprovalDecision(.canceled, cancellation: cancellation)
     }
 
     let attributedLaunchers = denialLaunchers + (launcher.map { [$0] } ?? [])
     if evaluateLauncherDenial(gate: denialGate, classification: classification ?? .unknown,
                              launchers: attributedLaunchers) != nil {
+        request.timing.record(.launcherDenied)
         return .denied
     }
     if reevaluate?() == true {
+        request.timing.record(.reevaluated)
         return .reevaluated
     }
     let eligibleDenialLauncher = denialActionLauncher(
@@ -14253,7 +14269,7 @@ private func showApprovalAlert(
         && request.gateID?.isEmpty == false && request.gateID == denialGate?.id
     var openConfiguration = false
     let decision: ApprovalDecision = await withCheckedContinuation { continuation in
-        let state = ApprovalPromptState(continuation: continuation, panel: panel)
+        let state = ApprovalPromptState(continuation: continuation, panel: panel, timing: request.timing)
         ActiveApprovalPrompt.current = state
         state.usesIPhoneApproval = usesIPhoneApproval
         state.cancellation = cancellation
@@ -14335,7 +14351,7 @@ private func showApprovalAlert(
                     }
                 )
                 state.remoteRequestID = phoneRequest.id
-                try PhoneApprovalCoordinator.shared.submit(phoneRequest) { result in
+                try PhoneApprovalCoordinator.shared.submit(phoneRequest, timing: request.timing) { result in
                     if case .temporaryDenial = result {
                         guard offersTemporaryDenial, let eligibleDenialLauncher, let temporaryDenialScope else {
                             state.resolve(.denied, source: .phone)
@@ -14357,6 +14373,7 @@ private func showApprovalAlert(
                     }
                 }
             } catch {
+                request.timing.record(.phoneSetupFailed)
                 state.resolve(.denied, source: .programmatic)
                 return
             }
@@ -14364,11 +14381,13 @@ private func showApprovalAlert(
 
         let observed = cancellation?.observe(id: presentationToken) {
             Task { @MainActor in
+                state.timing.record(.requestCanceled)
                 state.resolve(.canceled, source: .programmatic)
             }
         } ?? true
 
         if !observed {
+            state.timing.record(.requestCanceled)
             state.resolve(.canceled, source: .programmatic)
             return
         }
@@ -14376,6 +14395,7 @@ private func showApprovalAlert(
         fitApprovalPanel(panel, maximumHeight: maximumHeight, animate: false)
         if !panel.isVisible { panel.center() }
         panel.orderFrontRegardless()
+        if panel.isVisible, ActiveApprovalPrompt.current === state { request.timing.record(.macPresented) }
         if panel.isVisible, ActiveApprovalPrompt.current === state, let eligibleDenialLauncher, let temporaryDenialScope {
             _ = TemporaryLauncherDenials.shared.recordPrompt(eligibleDenialLauncher.designatedRequirement, gateID: temporaryDenialScope.gateID)
         }

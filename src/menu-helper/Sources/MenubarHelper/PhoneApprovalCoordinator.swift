@@ -136,7 +136,7 @@ private actor PhoneApprovalRelayWorker {
     private let macID: String
     private let resultHandler: ResultHandler
     private var generation: UInt64
-    private var pending: [UUID: PhoneApprovalRequest] = [:]
+    private var pending: [UUID: (request: PhoneApprovalRequest, timing: ApprovalTiming)] = [:]
     private var cancellations: [UUID: PhoneApprovalRequest] = [:]
     private var canceled: Set<UUID> = []
     private var published: Set<UUID> = []
@@ -155,10 +155,10 @@ private actor PhoneApprovalRelayWorker {
         if generation > self.generation { await reset(generation: generation) }
     }
 
-    func submit(_ request: PhoneApprovalRequest, generation: UInt64) async {
+    func submit(_ request: PhoneApprovalRequest, timing: ApprovalTiming, generation: UInt64) async {
         guard self.generation == generation,
               canceled.remove(request.id) == nil else { return }
-        pending[request.id] = request
+        pending[request.id] = (request, timing)
         startConnectionIfNeeded()
         guard let relay else { return }
         do {
@@ -171,7 +171,7 @@ private actor PhoneApprovalRelayWorker {
     func cancel(_ requestID: UUID, generation: UInt64) async {
         guard self.generation == generation else { return }
         canceled.insert(requestID)
-        guard let request = pending.removeValue(forKey: requestID) else { return }
+        guard let request = pending.removeValue(forKey: requestID)?.request else { return }
         canceled.remove(requestID)
         published.remove(requestID)
         cancellations[requestID] = request
@@ -230,7 +230,7 @@ private actor PhoneApprovalRelayWorker {
                 self.relay = relay
                 published.removeAll()
                 try await relay.send(.presence(try presence()))
-                for request in Array(pending.values) {
+                for (request, _) in Array(pending.values) {
                     try await publishIfNeeded(request, relay: relay)
                 }
                 for request in Array(cancellations.values) {
@@ -270,10 +270,13 @@ private actor PhoneApprovalRelayWorker {
         _ request: PhoneApprovalRequest,
         relay: ApprovalRelayClient
     ) async throws {
-        guard pending[request.id] != nil, published.insert(request.id).inserted else { return }
+        guard let timing = pending[request.id]?.timing, published.insert(request.id).inserted else { return }
         do {
+            timing.record(.phonePublishStarted)
             try await relay.publish(request)
+            timing.record(.phoneRelayAccepted)
         } catch {
+            timing.record(.phonePublishFailed)
             published.remove(request.id)
             throw error
         }
@@ -323,7 +326,7 @@ private actor PhoneApprovalRelayWorker {
     private func handle(_ message: ApprovalWireMessage, relay: ApprovalRelayClient) async throws {
         switch message {
         case .response(let response):
-            guard let request = pending[response.requestID] else { return }
+            guard let request = pending[response.requestID]?.request else { return }
             try response.validate(for: request)
             pending.removeValue(forKey: response.requestID)
             published.remove(response.requestID)
@@ -336,7 +339,7 @@ private actor PhoneApprovalRelayWorker {
             resultHandler(response.requestID, result)
         case .sync:
             try await relay.send(.presence(try presence()))
-            for request in pending.values { try await relay.send(.request(request)) }
+            for (request, _) in pending.values { try await relay.send(.request(request)) }
         case .request, .cancel, .presence:
             return
         }
@@ -410,14 +413,16 @@ final class PhoneApprovalCoordinator {
 
     func submit(
         _ request: PhoneApprovalRequest,
+        timing: ApprovalTiming = ApprovalTiming(),
         completion: @escaping (PhoneApprovalResult) -> Void
     ) throws {
         guard pending.count < 100 else { throw PhoneApprovalSetupError.pendingLimit }
         pending[request.id] = Pending(completion: completion)
+        timing.record(.phoneQueued)
         let worker = worker
         let generation = workerGeneration
         Task { @concurrent in
-            await worker.submit(request, generation: generation)
+            await worker.submit(request, timing: timing, generation: generation)
         }
     }
 
