@@ -313,7 +313,10 @@ if [[ "$universal" -eq 1 ]]; then
       -output "$MACOS/$tool"
   done
   for executable in "$MACOS"/* "$RESOURCES/AutomicVaultLauncher" "$RESOURCES/AutomicVaultVarlockPlugin"; do
-    xcrun lipo -verify_arch arm64 x86_64 "$executable"
+    case "$(xcrun lipo -archs "$executable")" in
+      "x86_64 arm64"|"arm64 x86_64") ;;
+      *) echo "error: expected Universal 2 executable: $executable" >&2; exit 1 ;;
+    esac
   done
 else
   cp "$ROOT/target/release/av" "$MACOS/av"

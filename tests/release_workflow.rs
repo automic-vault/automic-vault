@@ -206,7 +206,7 @@ fn release_builds_are_actions_only_and_fail_closed() {
     assert!(BUILD_SCRIPT.contains("-no-whole-module-optimization"));
     assert!(BUILD_SCRIPT.contains("--universal is for local builds only"));
     assert!(BUILD_SCRIPT.contains("--target x86_64-apple-darwin"));
-    assert!(BUILD_SCRIPT.contains("lipo -verify_arch arm64 x86_64"));
+    assert!(BUILD_SCRIPT.contains(r#"lipo -archs "$executable""#));
     assert!(
         BUILD_SCRIPT.find("lipo -create").unwrap()
             < BUILD_SCRIPT
