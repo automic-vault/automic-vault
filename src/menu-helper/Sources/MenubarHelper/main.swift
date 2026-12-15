@@ -12926,7 +12926,9 @@ private func approvalProcessIdentities(
 }
 
 private func mutableCodeExplanation(path: String) -> String? {
-    if path == "/usr/bin/env" { return "env can select another executable through PATH" }
+    if path.hasPrefix("/"), URL(fileURLWithPath: path).resolvingSymlinksInPath().path == "/usr/bin/env" {
+        return "env can select another executable through PATH"
+    }
     let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
     if ["node", "nodejs", "deno", "bun"].contains(name) {
         return "Executes mutable JavaScript and dependencies"
@@ -14367,6 +14369,7 @@ private func showApprovalAlert(
                         request: request,
                         classification: classification,
                         hasSecurityWarning: automaticApprovalExplanation != nil || blessing != nil
+                            || processSecurity.targetWarning != nil
                     ),
                     details: content.sections.map { section in
                         ApprovalDetailSection(
@@ -17852,7 +17855,9 @@ private func runApprovalSelfCheck() -> Int32 {
               request: substituted, configuredGate: nil, trustedAVGateClient: true,
               launchers: [blockedLauncher], rules: delegated
           )?.designatedRequirement == blockedLauncher.designatedRequirement,
-          mutableCodeExplanation(path: "/usr/bin/env") != nil
+          mutableCodeExplanation(path: "/usr/bin/env") != nil,
+          mutableCodeExplanation(path: "/usr/bin/./env") != nil,
+          phoneApprovalRisks(request: substituted, classification: .readOnly, hasSecurityWarning: true) == [.securityWarning]
     else { return 1 }
     guard blessedScriptCanAutoApprove(
         blessedScript,

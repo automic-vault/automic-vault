@@ -16,12 +16,27 @@ package struct ApprovalTargetObservation: Equatable {
     }
 
     package var writableLocations: [String] {
-        var candidates = [path, (path as NSString).deletingLastPathComponent]
-        if !path.utf8.elementsEqual(resolvedPath.utf8) {
-            candidates += [resolvedPath, (resolvedPath as NSString).deletingLastPathComponent]
-        }
+        var locations = [String]()
         var seen = Set<Data>()
-        return candidates.filter { seen.insert(Data($0.utf8)).inserted && FileManager.default.isWritableFile(atPath: $0) }
+        for file in [path, resolvedPath] {
+            if seen.insert(Data(file.utf8)).inserted, FileManager.default.isWritableFile(atPath: file) {
+                locations.append(file)
+            }
+            // A read-only installation may still sit inside a writable directory.
+            // Show the nearest such directory on each path to bound the warning.
+            var directory = (file as NSString).deletingLastPathComponent
+            while !directory.isEmpty {
+                guard seen.insert(Data(directory.utf8)).inserted else { break }
+                if FileManager.default.isWritableFile(atPath: directory) {
+                    locations.append(directory)
+                    break
+                }
+                let parent = (directory as NSString).deletingLastPathComponent
+                guard parent != directory else { break }
+                directory = parent
+            }
+        }
+        return locations
     }
 
     fileprivate func sameScope(as other: Self) -> Bool {

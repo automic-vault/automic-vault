@@ -35,3 +35,21 @@ import Testing
     #expect(comparisons.changes(for: changed).count == 1)
     #expect(changed.writableLocations.contains(dir.path))
 }
+
+@Test func targetReadOnlyDirectoryCanHaveWritableAncestor() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let bin = root.appendingPathComponent("bin")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer {
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.path)
+        try? fm.removeItem(at: root)
+    }
+    let file = bin.appendingPathComponent("tool")
+    try Data().write(to: file)
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: file.path)
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: bin.path)
+    guard !fm.isWritableFile(atPath: bin.path) else { return }
+    let target = ApprovalTargetObservation(launcherRequirement: "A", path: file.path, team: nil)
+    #expect(target.writableLocations.contains(root.path))
+}
