@@ -395,6 +395,7 @@ fn diagnose(
         hardeners,
         path,
         isotope::installation_marker_present(isotope::OPENTOFU),
+        OsStr::new("/opt/bru/bin:/opt/homebrew/bin:/usr/local/bin"),
     ))
 }
 
@@ -402,6 +403,7 @@ fn aggregate(
     hardeners: Vec<HardenerMetadata>,
     path: &OsStr,
     tofu_marker: bool,
+    package_bins: &OsStr,
 ) -> Vec<DoctorResult> {
     // Terraform and OpenTofu share the same helper. Attribute it only when
     // one tool is present. When both are missing retain the damage reports.
@@ -411,7 +413,11 @@ fn aggregate(
                 && h.detection
                     .commands
                     .iter()
-                    .any(|c| tool_present_for_doctor(c, path))
+                    // A launch agent may have a minimal PATH. Package binaries
+                    // count only as evidence of use, never as verified targets.
+                    .any(|c| {
+                        tool_present_for_doctor(c, path) || resolve(&c.name, package_bins).is_some()
+                    })
         })
     };
     let terraform = tool_present("terraform");
@@ -1228,7 +1234,7 @@ mod tests {
                 .collect()
         };
         let names = |marker| {
-            aggregate(tools(), dir.as_os_str(), marker)
+            aggregate(tools(), dir.as_os_str(), marker, OsStr::new("/nonexistent"))
                 .into_iter()
                 .map(|r| r.name)
                 .collect::<Vec<_>>()
@@ -1236,6 +1242,15 @@ mod tests {
         assert_eq!(names(false), ["terraform", "opentofu"]);
         executable_file(&dir.join("terraform"));
         assert_eq!(names(false), ["terraform"]);
+        let dashboard = aggregate(tools(), OsStr::new("/usr/bin:/bin"), false, dir.as_os_str());
+        assert_eq!(dashboard.len(), 1);
+        assert_eq!(dashboard[0].name, "terraform");
+        assert!(
+            dashboard[0]
+                .issues
+                .iter()
+                .any(|i| i.kind == "target_unavailable")
+        );
         assert_eq!(names(true), ["terraform", "opentofu"]);
         let explicit = diagnose(tools(), Some("opentofu"), dir.as_os_str()).unwrap();
         assert!(
