@@ -741,6 +741,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
+    @MainActor fileprivate func configureLauncher(from record: AccessRequestRecord) {
+        guard !isUpdating, !isStartingUp else { return }
+        showMainWindow(secretGateID: record.gateID)
+        (mainWindow?.contentViewController as? AutomicVaultMainWindowController)?
+            .configureLauncher(from: record)
+    }
+
     @MainActor private func showMainWindow(secretGateID: String?) {
         guard !isUpdating else { return }
         defer { showSponsorshipAppealIfNeeded() }
@@ -14240,6 +14247,11 @@ private func showApprovalAlert(
         }
     }
     defer { NotificationCenter.default.removeObserver(denialObserver) }
+    // Only offer the displayed Launcher, never a different attributed ancestor.
+    let canConfigure = launcher?.runtimeProtection.allowsSecretGateAccess == true
+        && launcher?.designatedRequirement.isEmpty == false
+        && request.gateID?.isEmpty == false && request.gateID == denialGate?.id
+    var openConfiguration = false
     let decision: ApprovalDecision = await withCheckedContinuation { continuation in
         let state = ApprovalPromptState(continuation: continuation, panel: panel)
         ActiveApprovalPrompt.current = state
@@ -14276,6 +14288,11 @@ private func showApprovalAlert(
                         scope: temporaryDenialScope, source: .standardMac)
                 } : nil,
                 temporaryDenialScope: temporaryDenialScope,
+                denyAndConfigure: canConfigure ? {
+                    guard ActiveApprovalPrompt.current === state, cancellation?.isCanceled != true,
+                          state.resolve(.denied, source: .standardMac) else { return }
+                    openConfiguration = true
+                } : nil,
                 rebless: allowsReblessing ? {
                     state.resolve(.rebless, source: .standardMac)
                 } : nil,
@@ -14364,7 +14381,17 @@ private func showApprovalAlert(
         }
     }
 
-    return terminalApprovalDecision(decision, cancellation: cancellation)
+    let result = terminalApprovalDecision(decision, cancellation: cancellation)
+    if openConfiguration, result == .denied {
+        // Reuse history navigation and identity revalidation. The normal caller
+        // records the denial. Release the Approval queue before presenting UI.
+        let record = accessRequestRecord(request: request, callerPath: callerPath, decision: "Denied",
+            approvalSource: "Manual", reason: "Denied in prompt", launcher: launcher)
+        Task { @MainActor in
+            (NSApp.delegate as? AppDelegate)?.configureLauncher(from: record)
+        }
+    }
+    return result
 }
 
 private func phoneApprovalRisks(
@@ -15000,6 +15027,7 @@ private struct ApprovalPromptView: View {
     var denialLauncherName: String? = nil
     var temporaryDenial: (() -> Void)? = nil
     var temporaryDenialScope: TemporaryLauncherDenialScope? = nil
+    var denyAndConfigure: (() -> Void)? = nil
     var rebless: (() -> Void)? = nil
     var isReviewingBlessing = false
     let decide: (ApprovalDecision, ApprovalDecisionSource) -> Void
@@ -15255,18 +15283,23 @@ private struct ApprovalPromptView: View {
     private var denyButton: some View {
         VStack(spacing: 6) {
             Group {
-                if let temporaryDenial, let temporaryDenialScope {
+                if denyAndConfigure != nil || temporaryDenial != nil {
                     Menu {
                         Button("Deny Once") { decide(.denied, .standardMac) }
-                        Button(temporaryDenialScope.actionTitle, action: temporaryDenial)
-                        Text("Only \(denialLauncherName ?? "this Verified Launcher") at \(temporaryDenialScope.gateName)")
+                        if let denyAndConfigure {
+                            Button("Deny & Configure Launcher…", action: denyAndConfigure)
+                        }
+                        if let temporaryDenial, let temporaryDenialScope {
+                            Button(temporaryDenialScope.actionTitle, action: temporaryDenial)
+                            Text("Only \(denialLauncherName ?? "this Verified Launcher") at \(temporaryDenialScope.gateName)")
+                        }
                     } label: {
                         Text("Deny").frame(maxWidth: .infinity)
                     } primaryAction: {
                         decide(.denied, .standardMac)
                     }
                     .accessibilityLabel("Deny and more denial options")
-                    .accessibilityHint("Deny this request once, or open the menu for a two-minute denial")
+                    .accessibilityHint("Deny this request once, or open the menu for more options")
                 } else {
                     Button("Deny", role: .cancel) { decide(.denied, .standardMac) }
                 }
@@ -18011,6 +18044,31 @@ private func runApprovalCallsiteSelfCheck() async -> Int32 {
     let deniedRequest = ApprovalRequest(op: "inject", keys: [], target: "/self-check", args: [], cwd: "/",
         replaceExistingEnv: false, allowMissingKeys: false, envConflicts: [], shebangScript: nil,
         scriptData: nil, tool: "self-check", title: nil, detail: nil, gateID: "gh")
+    // The configuration action denies the current prompt exactly once and
+    // closes its queue slot. A late approval cannot answer the old request.
+    let configurable = LauncherIdentity(pid: getpid(), path: "/self-check", identifier: "self-check",
+        teamIdentifier: "TEST", designatedRequirement: "configure-self-check", runtimeProtection: .hardened)
+    let configCancellation = ApprovalCancellation()
+    let configTask = Task { @MainActor in
+        await showApprovalAlert(request: deniedRequest, callerPath: "/self-check", pid: getpid(),
+            signing: SigningInfo(identifier: "self-check", teamIdentifier: "TEST"), scriptApproval: nil,
+            launcher: configurable, launcherFallbackPath: "/self-check", automaticApprovalExplanation: nil,
+            classification: .mutating, denialGate: denialGate, cancellation: configCancellation)
+    }
+    let configDeadline = Date().addingTimeInterval(5)
+    while ActiveApprovalPrompt.current == nil && Date() < configDeadline { await Task.yield() }
+    guard let prompt = ActiveApprovalPrompt.current,
+          let host = prompt.panel?.contentView as? NSHostingView<ApprovalPromptView>,
+          let configure = host.rootView.denyAndConfigure else {
+        configCancellation.cancel()
+        return 21
+    }
+    configure()
+    configure()
+    guard !prompt.resolve(.approved, source: .programmatic),
+          await configTask.value == .denied,
+          !HumanApprovalQueue.shared.hasActiveSlot, ActiveApprovalPrompt.current == nil else { return 21 }
+
     let deniedDecision = await showApprovalAlert(
         request: deniedRequest, callerPath: "/self-check", pid: getpid(),
         signing: SigningInfo(identifier: "self-check", teamIdentifier: "TEST"), scriptApproval: nil,
