@@ -204,7 +204,15 @@ fn release_builds_are_actions_only_and_fail_closed() {
     );
     assert!(BUILD_SCRIPT.contains("--arch arm64"));
     assert!(BUILD_SCRIPT.contains("-no-whole-module-optimization"));
-    assert!(!BUILD_SCRIPT.contains("lipo "));
+    assert!(BUILD_SCRIPT.contains("--universal is for local builds only"));
+    assert!(BUILD_SCRIPT.contains("--target x86_64-apple-darwin"));
+    assert!(BUILD_SCRIPT.contains(r#"lipo -archs "$executable""#));
+    assert!(
+        BUILD_SCRIPT.find("lipo -create").unwrap()
+            < BUILD_SCRIPT
+                .find("--identifier com.automicvault.av ")
+                .unwrap()
+    );
     assert!(BUILD_SCRIPT.contains(
         "ditto \"$SWIFT_BIN/AppUpdater_AppUpdater.bundle\" \"$RESOURCES/AppUpdater_AppUpdater.bundle\""
     ));
