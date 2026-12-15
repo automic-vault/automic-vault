@@ -33,8 +33,12 @@ skip to [Remove the app and CLI](#remove-the-app-and-cli).
 - **Homebrew.** If you hardened Homebrew itself, run `av unharden brew`
   and follow the displayed administrator step while the CLI is still installed.
   This returns the prefix to user control. Stop using hardened Tools from that
-  prefix before changing ownership. Installing the app by cask alone does
-  not require this step.
+  prefix before changing ownership. Hardening may have changed shell startup
+  files such as `~/.zprofile` to use `/usr/local/bin/brew`. Unhardening
+  removes that launcher. Restore only the references it changed to
+  `/opt/homebrew/bin/brew`, including any `brew shellenv` invocation.
+  Open a new shell and verify `command -v brew` before proceeding.
+  Installing the app by cask alone does not require this step.
 - **Other Tools.** Review the [Hardener instructions](../src/isotopes/hardeners/)
   for each Tool you configured. Replace credential helper references such as
   AWS `credential_process` and Docker credential helpers with your new setup.
