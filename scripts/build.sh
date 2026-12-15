@@ -169,10 +169,10 @@ swift_build_args=(
   --arch arm64
   --sdk "$MACOS_SDK_PATH"
 )
+# Let Xcode plan local Release compilation and its dependency files together.
+# Forcing per-file compilation via -Xswiftc leaves Xcode 27 expecting a module-wide .d file.
 if [[ "$wmo" -eq 1 ]]; then
   swift_build_args+=(-Xswiftc -whole-module-optimization)
-else
-  swift_build_args+=(-Xswiftc -no-whole-module-optimization)
 fi
 swift build "${swift_build_args[@]}"
 SWIFT_BIN="$(
