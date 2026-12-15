@@ -1207,6 +1207,7 @@ private func doctorIssues(
             "gh_git_adapter_not_first_on_path",
             "isotope_not_first_on_path",
             "launcher_bundle_not_first_on_path",
+            "npm_node_mismatch",
             "stub_not_first_on_path",
         ].contains($0.kind)
     }

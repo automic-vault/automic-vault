@@ -308,6 +308,9 @@ printf '%s\n' '{"secret_gates":[{"id":"docker","key_patterns":["DOCKER_REGISTRY_
 @Test func unavailableLoginShellPATHSuppressesAllUnverifiablePATHIssues() throws {
     let data = Data(#"""
     {"results":[
+      {"name":"node","commands":["npm"],"issues":[
+        {"kind":"npm_node_mismatch","command":"npm","message":"Node version mismatch","remediation":"Check nvm."}
+      ]},
       {"name":"aws","commands":["aws"],"issues":[
         {"kind":"stub_not_first_on_path","command":"aws","message":"shadowed","remediation":"Fix PATH.","stub_path":"/usr/local/bin/aws","target_path":"/opt/homebrew/bin/aws","resolved_path":"/opt/homebrew/bin/aws"},
         {"kind":"hardening_not_applied","command":"aws","message":"not hardened","remediation":"Harden it.","stub_path":"/usr/local/bin/aws","target_path":"/opt/homebrew/bin/aws","resolved_path":null}
@@ -334,6 +337,7 @@ printf '%s\n' '{"secret_gates":[{"id":"docker","key_patterns":["DOCKER_REGISTRY_
 
     #expect(issues.map(\.kind) == ["hardening_not_applied", "gh_git_configuration"])
     #expect(try doctorIssues(from: data).contains { $0.kind == "gh_git_adapter_not_first_on_path" })
+    #expect(try doctorIssues(from: data).contains { $0.kind == "npm_node_mismatch" })
 }
 
 @Test func JSONLoaderCanAcceptDoctorIssueExitStatus() throws {
