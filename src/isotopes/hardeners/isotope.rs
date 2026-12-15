@@ -771,12 +771,14 @@ fn brew_path() -> Option<PathBuf> {
         .find(|path| executable(path))
 }
 
-fn brew_target(spec: Spec) -> PathBuf {
+fn brew_formula_path(spec: Spec) -> PathBuf {
     super::homebrew::brew_prefix()
         .join("opt")
         .join(spec.formula)
-        .join("bin")
-        .join(spec.primary)
+}
+
+fn brew_target(spec: Spec) -> PathBuf {
+    brew_formula_path(spec).join("bin").join(spec.primary)
 }
 
 fn conflicting_formula(spec: Spec) -> Option<String> {
@@ -816,6 +818,13 @@ fn direct_receipt_dir() -> PathBuf {
         .map(PathBuf::from)
         .map(|path| path.join(".automic-vault-isotopes"))
         .unwrap_or_else(|| PathBuf::from("/usr/local/share/automic-vault/isotopes"))
+}
+
+// Keep damaged direct installs and broken Homebrew links visible to Doctor.
+pub(crate) fn installation_marker_present(spec: Spec) -> bool {
+    [receipt_path(spec), brew_formula_path(spec)]
+        .iter()
+        .any(|path| !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
 }
 
 pub(super) fn receipt_path(spec: Spec) -> PathBuf {
