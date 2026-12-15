@@ -606,6 +606,7 @@ fn apns_delivery(notification: Value, silent: bool) -> (&'static str, &'static s
             json!({
                 "aps": {
                     "alert": { "title": "Automic Vault update", "body": "Open Automic Vault to review" },
+                    "sound": "default",
                     "mutable-content": 1,
                     "category": "AV_REVIEW"
                 },
@@ -695,6 +696,16 @@ mod tests {
         assert!(!valid_peer_id("two phones"));
         assert!(valid_device_token(&"0a".repeat(32)));
         assert!(!valid_device_token(&"zz".repeat(32)));
+    }
+
+    #[test]
+    fn approval_alert_requests_default_sound() {
+        let (push_type, priority, payload) = apns_delivery(json!({ "ciphertext": true }), false);
+        assert_eq!(push_type, "alert");
+        assert_eq!(priority, "10");
+        assert_eq!(payload["aps"]["sound"], "default");
+        assert_eq!(payload["aps"]["mutable-content"], 1);
+        assert_eq!(payload["aps"]["category"], "AV_REVIEW");
     }
 
     #[test]
