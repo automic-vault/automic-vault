@@ -3,7 +3,7 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 pub(crate) mod aliyun_credential;
-mod aws;
+pub(crate) mod aws;
 mod bless;
 mod credential_xpc;
 pub(crate) mod docker_credential;
@@ -62,6 +62,7 @@ commands:
   $ av settings <list|get|set> [--json]   # inspect or tune presentation
   $ av save [options] KEY                 # store a global or Project Value
   $ av harden <tool> [-y|--yes]           # harden a tool; migrate credentials
+  $ av harden aws --profile <name>        # import a named S3 profile
   $ av harden gh --without-git-configuration
                                           # compatibility flag; Git is always unchanged
   $ av unharden brew [-y|--yes]           # temporarily restore Homebrew for cask migration
@@ -75,7 +76,7 @@ modes:
 more:
   $ open https://www.automicvault.com/docs/";
 
-pub(crate) const INSTALL_REVISION: u32 = 86;
+pub(crate) const INSTALL_REVISION: u32 = 87;
 
 pub(crate) fn bash_shell_secret_insecurity_reasons() -> Result<Vec<String>, String> {
     shell_secrets::bash_reasons()
@@ -431,6 +432,20 @@ where
             }
         }
         Some("harden") => {
+            let aws_profile = if let Some(index) = rest.iter().position(|arg| arg == "--profile") {
+                if rest.get(index + 1).is_none_or(|profile| {
+                    profile
+                        .to_str()
+                        .is_none_or(|name| name.is_empty() || name.starts_with('-'))
+                }) {
+                    let _ = writeln!(stderr, "av harden: --profile requires an AWS profile name");
+                    return 2;
+                }
+                rest.remove(index);
+                Some(rest.remove(index))
+            } else {
+                None
+            };
             let without_git_configuration =
                 rest.iter().any(|arg| arg == "--without-git-configuration");
             rest.retain(|arg| arg != "--without-git-configuration");
@@ -438,6 +453,10 @@ where
                 let _ = writeln!(stderr, "{USAGE}");
                 return 2;
             };
+            if aws_profile.is_some() && target != "aws" {
+                let _ = writeln!(stderr, "av harden: --profile is only supported for aws");
+                return 2;
+            }
             if without_git_configuration && target != "gh" && target != "gh-cli" {
                 let _ = writeln!(
                     stderr,
@@ -456,7 +475,11 @@ where
                 return finish_hardening(result, "uv", &mut stdout, stderr);
             }
             if target == "aws" {
-                let result = hardeners::aws_cli::run_aws(&mut stdout, yes);
+                let result = hardeners::aws_cli::run_aws(
+                    &mut stdout,
+                    yes,
+                    aws_profile.as_deref().and_then(|name| name.to_str()),
+                );
                 return finish_hardening(result, "aws", &mut stdout, stderr);
             }
             if target == "docker" {

@@ -155,3 +155,75 @@ import Testing
     #expect(credentials.accessKeyID == "ASIAEXAMPLE")
     #expect(credentials.sessionToken == "token")
 }
+
+@Test func resolvesS3EndpointWithAWSPrecedenceAndEmitsOnlyManagedS3Config() throws {
+    let config = """
+    [profile scw-dev]
+    region = fr-par
+    endpoint_url = https://profile.example
+    services = scw
+    [services scw]
+    s3 =
+      endpoint_url = https://s3.fr-par.scw.cloud
+    sts =
+      endpoint_url = https://sts.example
+    [profile second]
+    endpoint_url = https://s3.nl-ams.scw.cloud
+    """
+    let chain = try AWSProfileChain.parse(config, selectedProfile: "scw-dev")
+    let profile = try #require(chain.s3Profile)
+    #expect(profile.secretName == "AWS_S3_PROFILE_7363772D646576")
+    #expect(profile.endpoint == "https://s3.fr-par.scw.cloud")
+    #expect(chain.launcherConfig(generation: .officialV2) == """
+    [profile scw-dev]
+    credential_process = /usr/local/bin/av aws-credentials official-v2
+    region = fr-par
+    services = av-s3
+    [services av-s3]
+    s3 =
+      endpoint_url = https://s3.fr-par.scw.cloud
+
+    """)
+    let second = try #require(AWSProfileChain.parse(config, selectedProfile: "second").s3Profile)
+    #expect(second.endpoint == "https://s3.nl-ams.scw.cloud")
+    #expect(second.secretName != profile.secretName)
+
+    let stored = """
+    {"endpoint":"https://s3.fr-par.scw.cloud","accessKeyID":"SCW","secretAccessKey":"secret"}
+    """
+    let credentials = try profile.credentials(from: stored)
+    #expect(credentials == AWSCredentials(accessKeyID: "SCW", secretAccessKey: "secret"))
+    #expect(throws: AWSCredentialError.self) {
+        try second.credentials(from: stored)
+    }
+}
+
+@Test(arguments: [
+    "endpoint_url = http://localhost:9000",
+    "endpoint_url = https://user:pass@example.com",
+    "endpoint_url = https://example.com?token=secret",
+    "endpoint_url = https://example.com\nmfa_serial = device",
+    "endpoint_url = https://example.com\ncredential_process = external",
+    "endpoint_url = https://example.com\nservices = missing",
+    "endpoint_url = https://example.com\nignore_configured_endpoint_urls = true",
+])
+func rejectsUnsupportedS3ProfileConfigurations(setting: String) {
+    #expect(throws: AWSCredentialError.self) {
+        try AWSProfileChain.parse("[profile scw-dev]\n" + setting, selectedProfile: "scw-dev")
+    }
+}
+
+@Test(arguments: ["--endpoint-url=https://elsewhere.example", "--end", "--no-verify-ssl", "--ca-bundle", "--debug"])
+func rejectsS3EndpointTLSAndLoggingOverrides(argument: String) {
+    #expect(throws: AWSCredentialError.self) {
+        try validateAWSS3Arguments(["s3", "ls", argument], command: ["s3", "ls"])
+    }
+}
+
+@Test func confinesNamedS3ProfilesToS3Commands() throws {
+    try validateAWSS3Arguments(["--profile", "scw-dev", "s3", "ls"], command: ["s3", "ls"])
+    try validateAWSS3Arguments(["s3api", "list-buckets"], command: ["s3api", "list-buckets"])
+    #expect(throws: AWSCredentialError.self) {
+        try validateAWSS3Arguments(["configure", "export-credentials"], command: ["configure", "export-credentials"])
+    }
+}

@@ -28,28 +28,88 @@ public struct AWSProfile: Equatable, Sendable {
 
 public struct AWSProfileChain: Equatable, Sendable {
     public let profiles: [AWSProfile]
+    public let s3Profile: AWSS3Profile?
     public var selected: AWSProfile { profiles.last! }
     public var region: String { profiles.reversed().compactMap(\.region).first ?? "us-east-1" }
 
+    public func launcherConfig(generation: AWSRuntimeGeneration) -> String {
+        let section = selected.name == "default" ? "default" : "profile \(selected.name)"
+        let helperGeneration = generation == .officialV2 ? " official-v2" : ""
+        var config = """
+        [\(section)]
+        credential_process = /usr/local/bin/av aws-credentials\(helperGeneration)
+        region = \(region)
+
+        """
+        if let s3Profile {
+            config += """
+            services = av-s3
+            [services av-s3]
+            s3 =
+              endpoint_url = \(s3Profile.endpoint)
+
+            """
+        }
+        return config
+    }
+
     public static func parse(_ config: String, selectedProfile: String) throws -> Self {
+        guard config.utf8.count <= 256 * 1024,
+              !selectedProfile.isEmpty,
+              !selectedProfile.contains(where: { $0.isNewline || $0 == "]" || $0 == "\0" })
+        else { throw AWSCredentialError.invalidConfig("invalid profile name or config size") }
         var sections: [String: [String: String]] = [:]
+        var services: [String: [String: String]] = [:]
+        var serviceSection: String?
+        var service: String?
+        var optionIndent: Int?
         var section: String?
-        for (index, rawLine) in config.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+        for (index, rawLine) in config.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
             if line.hasPrefix("[") && line.hasSuffix("]") {
                 let rawName = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-                section = rawName.hasPrefix("profile ") ? String(rawName.dropFirst(8)) : rawName
+                section = nil
+                serviceSection = nil
+                service = nil
+                optionIndent = nil
+                if rawName.hasPrefix("services ") {
+                    let name = String(rawName.dropFirst(9))
+                    guard !name.isEmpty, services[name] == nil else {
+                        throw AWSCredentialError.invalidConfig("duplicate or empty services section on line \(index + 1)")
+                    }
+                    services[name] = [:]
+                    serviceSection = name
+                    continue
+                }
+                guard rawName == "default" || rawName.hasPrefix("profile ") else { continue }
+                section = rawName == "default" ? rawName : String(rawName.dropFirst(8))
                 guard let section, !section.isEmpty, sections[section] == nil else {
                     throw AWSCredentialError.invalidConfig("duplicate or empty section on line \(index + 1)")
                 }
                 sections[section] = [:]
                 continue
             }
-            guard let section, let separator = line.firstIndex(of: "=") else { continue }
+            guard let separator = line.firstIndex(of: "=") else { continue }
             let key = line[..<separator].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty, !value.isEmpty else { continue }
+            let indent = rawLine.prefix(while: \.isWhitespace).count
+            let nested = optionIndent.map { indent > $0 } ?? false
+            if !nested { optionIndent = indent }
+            if let serviceSection {
+                if nested {
+                    if service == "s3", key == "endpoint_url" {
+                        guard services[serviceSection]?[key] == nil else {
+                            throw AWSCredentialError.invalidConfig("duplicate S3 endpoint on line \(index + 1)")
+                        }
+                        services[serviceSection]?[key] = value
+                    }
+                } else {
+                    service = value.isEmpty ? key : nil
+                }
+                continue
+            }
+            guard let section, !nested, !key.isEmpty else { continue }
             if sections[section]![key] != nil {
                 throw AWSCredentialError.invalidConfig("duplicate \(key) in profile \(section)")
             }
@@ -67,7 +127,7 @@ public struct AWSProfileChain: Equatable, Sendable {
             let unsupported = [
                 "credential_process", "credential_source", "mfa_process", "sso_session", "sso_start_url",
                 "sso_region", "sso_account_id", "sso_role_name", "web_identity_token_file",
-                "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
+                "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_security_token", "login_session",
             ].first { values[$0] != nil }
             if let unsupported {
                 throw AWSCredentialError.unsupportedProfile("\(name) uses \(unsupported)")
@@ -90,13 +150,83 @@ public struct AWSProfileChain: Equatable, Sendable {
             name = source
         }
         chain.reverse()
+        let region = chain.reversed().compactMap(\.region).first ?? "us-east-1"
+        guard !region.isEmpty, region.utf8.allSatisfy({ $0 == 45 || 48...57 ~= $0 || 97...122 ~= $0 }) else {
+            throw AWSCredentialError.invalidConfig("invalid region")
+        }
+        if selectedProfile != "default", chain.count == 1, chain[0].roleARN == nil {
+            let values = sections[selectedProfile] ?? [:]
+            let s3Endpoint = try values["services"].map { name -> String? in
+                guard let endpoints = services[name] else {
+                    throw AWSCredentialError.invalidConfig("missing services section")
+                }
+                return endpoints["endpoint_url"]
+            } ?? nil
+            guard chain[0].mfaSerial == nil,
+                  values["ignore_configured_endpoint_urls"] == nil,
+                  let endpoint = s3Endpoint ?? values["endpoint_url"],
+                  let binding = AWSS3Profile(name: selectedProfile, endpoint: endpoint)
+            else {
+                throw AWSCredentialError.unsupportedProfile("named static profiles require an HTTPS S3 endpoint and cannot use MFA")
+            }
+            return Self(profiles: chain, s3Profile: binding)
+        }
         guard chain.first?.name == "default" else {
             throw AWSCredentialError.unsupportedProfile("the credential chain must end at default")
         }
         guard selectedProfile == "default" || chain.last?.roleARN != nil else {
             throw AWSCredentialError.unsupportedProfile("named profiles must assume a role from default")
         }
-        return Self(profiles: chain)
+        return Self(profiles: chain, s3Profile: nil)
+    }
+}
+
+/// The destination selected at Hardening and bound to the named key pair.
+public struct AWSS3Profile: Equatable, Sendable {
+    public static let secretPrefix = "AWS_S3_PROFILE_"
+    public let endpoint: String
+    public let secretName: String
+
+    public init?(name: String, endpoint: String) {
+        guard name != "default", (1...64).contains(name.utf8.count),
+              name.utf8.allSatisfy({ $0 == 45 || $0 == 46 || $0 == 95 || 48...57 ~= $0
+                  || 65...90 ~= $0 || 97...122 ~= $0 }),
+              endpoint.utf8.allSatisfy({ 33...126 ~= $0 && $0 != 92 }),
+              let url = URLComponents(string: endpoint), url.scheme == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, url.url?.absoluteString == endpoint,
+              url.port.map({ (1...65535).contains($0) }) ?? true
+        else { return nil }
+        self.endpoint = endpoint
+        secretName = Self.secretPrefix + name.utf8.map { String(format: "%02X", $0) }.joined()
+    }
+
+    public func credentials(from value: String) throws -> AWSCredentials {
+        struct StoredKeys: Decodable {
+            let endpoint: String
+            let accessKeyID: String
+            let secretAccessKey: String
+        }
+        guard let stored = try? JSONDecoder().decode(StoredKeys.self, from: Data(value.utf8)),
+              stored.endpoint == endpoint,
+              !stored.accessKeyID.isEmpty, !stored.secretAccessKey.isEmpty
+        else { throw AWSCredentialError.unsupportedProfile("S3 endpoint or stored keys changed; check the profile and harden it again") }
+        return AWSCredentials(accessKeyID: stored.accessKeyID, secretAccessKey: stored.secretAccessKey)
+    }
+}
+
+public func validateAWSS3Arguments(_ args: [String], command: [String]) throws {
+    guard command.count >= 2, command[0] == "s3" || command[0] == "s3api",
+          !command[1].hasPrefix("-") else {
+        throw AWSCredentialError.unsupportedProfile("named static profiles support only aws s3 and aws s3api")
+    }
+    // AWS CLI accepts unambiguous abbreviations for global options.
+    let overrides = ["--endpoint-url", "--no-verify-ssl", "--ca-bundle", "--debug"]
+    guard !args.contains(where: { argument in
+        let option = argument.prefix(while: { $0 != "=" })
+        return option.hasPrefix("--") && overrides.contains { $0.hasPrefix(option) }
+    }) else {
+        throw AWSCredentialError.unsupportedProfile("S3 profiles use the hardened endpoint with standard TLS and logging")
     }
 }
 

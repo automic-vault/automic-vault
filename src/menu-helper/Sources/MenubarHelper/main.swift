@@ -4512,6 +4512,17 @@ private final class ApprovalServer: @unchecked Sendable {
                 callerPath: callerPath,
                 signing: signing
             )
+        case .awsS3Profile where isTrustedAvCaller(path: callerPath, signing: signing):
+            do {
+                let chain = try awsProfileChain(from: message)
+                guard let profile = chain.s3Profile else {
+                    throw AWSCredentialError.unsupportedProfile("select a named static S3 profile")
+                }
+                let data = try JSONEncoder().encode(["endpoint": profile.endpoint, "secret_name": profile.secretName])
+                reply(peer, to: message, ok: true, error: nil, value: String(decoding: data, as: UTF8.self))
+            } catch {
+                reply(peer, to: message, ok: false, error: error.localizedDescription)
+            }
         case .awsCredentials where isTrustedAvCaller(path: callerPath, signing: signing):
             handleAWSCredentials(message, on: peer, pid: pid, identity: identity)
         case .dockerSave where isTrustedAvCaller(path: callerPath, signing: signing):
@@ -5136,6 +5147,7 @@ private final class ApprovalServer: @unchecked Sendable {
             )
         }
         let preparedRequest: ApprovalRequest
+        let awsRegistration: AWSRegistrationCandidate?
         do {
             let dockerRequest = try dockerCredentialRequest(
                 from: message,
@@ -5242,7 +5254,25 @@ private final class ApprovalServer: @unchecked Sendable {
             )
             let registeredUVRequest = try uvCredentialRequest(from: message, request: kubectlRequest,
                 helperIdentity: identity, helperPath: callerPath, helperSigning: signing)
-            let uvRequest = try gitCredentialRequest(request: registeredUVRequest, helper: identity)
+            let routedRequest = try gitCredentialRequest(request: registeredUVRequest, helper: identity)
+            awsRegistration = try awsRegistrationCandidate(from: message, request: routedRequest)
+            let uvRequest: ApprovalRequest
+            if let chain = awsRegistration?.chain, let profile = chain.s3Profile {
+                guard isTrustedAvCaller(path: callerPath, signing: signing) else {
+                    throw AppError("AWS S3 profile requires the installed Automic Vault CLI")
+                }
+                uvRequest = ApprovalRequest(
+                    op: "aws-s3", keys: [profile.secretName], target: routedRequest.target,
+                    args: routedRequest.args, cwd: routedRequest.cwd,
+                    replaceExistingEnv: false, allowMissingKeys: false, envConflicts: [],
+                    shebangScript: nil, scriptData: nil, tool: "aws",
+                    title: "Use long-lived S3 credentials?",
+                    detail: "AWS CLI will use the original keys for profile \(chain.selected.name) at \(profile.endpoint).",
+                    credentialScope: profile.endpoint
+                )
+            } else {
+                uvRequest = routedRequest
+            }
             let conflicts = Set(uvRequest.envConflicts)
             let selectionNames = uvRequest.keys.filter {
                 uvRequest.replaceExistingEnv || !conflicts.contains($0)
@@ -5250,7 +5280,7 @@ private final class ApprovalServer: @unchecked Sendable {
             let selected = try secretValueCustody.bind(
                 names: selectionNames,
                 cwd: uvRequest.cwd,
-                globalOnly: uvRequest.sshPeer != nil
+                globalOnly: uvRequest.sshPeer != nil || uvRequest.op == "aws-s3"
             )
             if uvRequest.sshPeer != nil,
                uvRequest.keys.contains(where: { selected.source(for: $0) != .global }) {
@@ -5266,13 +5296,6 @@ private final class ApprovalServer: @unchecked Sendable {
                 throw AppError("gcloud OAuth requires Global Values in the gcloud namespace")
             }
             preparedRequest = approvalRequestWithCredentialContext(uvRequest.selecting(selected))
-        } catch {
-            reply(peer, to: message, ok: false, error: error.localizedDescription)
-            return
-        }
-        let awsRegistration: AWSRegistrationCandidate?
-        do {
-            awsRegistration = try awsRegistrationCandidate(from: message, request: preparedRequest)
         } catch {
             reply(peer, to: message, ok: false, error: error.localizedDescription)
             return
@@ -5306,6 +5329,10 @@ private final class ApprovalServer: @unchecked Sendable {
             signing: signing,
             descriptors: secretGateDescriptors
         )
+        if preparedRequest.op == "aws-s3", configuredGate?.id != "aws" {
+            reply(peer, to: message, ok: false, error: "AWS Secret Gate is unavailable")
+            return
+        }
         if configuredGate?.id == "hcloud", !hcloudInstalledReleaseValid() {
             reply(peer, to: message, ok: false, error: "hcloud installation changed; run av harden hcloud")
             return
@@ -8452,14 +8479,22 @@ private final class ApprovalServer: @unchecked Sendable {
         }
     }
 
+    private func awsProfileChain(from message: xpc_object_t) throws -> AWSProfileChain {
+        guard let profile = xpc_dictionary_get_string(message, "aws_profile"),
+              let config = xpcData(message, key: "aws_config"),
+              let text = String(data: config, encoding: .utf8)
+        else { throw AWSCredentialError.invalidConfig("profile configuration is incomplete") }
+        return try AWSProfileChain.parse(text, selectedProfile: String(cString: profile))
+    }
+
     private func awsRegistrationCandidate(
         from message: xpc_object_t,
         request: ApprovalRequest
     ) throws -> AWSRegistrationCandidate? {
         guard request.tool == "aws" else { return nil }
-        guard let profilePointer = xpc_dictionary_get_string(message, "aws_profile"),
-              let config = xpcData(message, key: "aws_config"),
-              let configText = String(data: config, encoding: .utf8)
+        guard request.op == "inject", request.keys.sorted() == ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+              !request.replaceExistingEnv, !request.allowMissingKeys, request.envConflicts.isEmpty,
+              request.shebangScript == nil, request.scriptData == nil
         else { throw AWSCredentialError.invalidConfig("registration is incomplete") }
         let generation: AWSRuntimeGeneration
         if let generationPointer = xpc_dictionary_get_string(message, "aws_generation") {
@@ -8476,10 +8511,13 @@ private final class ApprovalServer: @unchecked Sendable {
         }) == true else {
             throw AWSCredentialError.unsupportedRuntime("installed AWS launcher does not match the requested generation")
         }
-        let chain = try AWSProfileChain.parse(
-            configText,
-            selectedProfile: String(cString: profilePointer)
-        )
+        let chain = try awsProfileChain(from: message)
+        if chain.s3Profile != nil {
+            guard generation == .officialV2 else {
+                throw AWSCredentialError.unsupportedRuntime("run av harden aws to install the official AWS CLI")
+            }
+            try validateAWSS3Arguments(request.args, command: awsCommandWords(request.args))
+        }
         let interpreter: String
         switch generation {
         case .homebrewV1:
@@ -9932,6 +9970,12 @@ private final class ApprovalServer: @unchecked Sendable {
                 awsRegistration: nil
             ))
         }
+        if let profile = awsRegistration.chain.s3Profile {
+            guard request.op == "aws-s3", request.keys == [profile.secretName],
+                  request.credentialScope == profile.endpoint, let value = secrets[profile.secretName]
+            else { throw AppError("AWS S3 profile changed before Secret Application") }
+            _ = try profile.credentials(from: value)
+        }
         let registration = AWSRegistration(
             generation: awsRegistration.generation,
             chain: awsRegistration.chain,
@@ -9942,15 +9986,7 @@ private final class ApprovalServer: @unchecked Sendable {
             secretValues: request.selectedSecretValues,
             credentials: nil
         )
-        let section = awsRegistration.chain.selected.name == "default"
-            ? "default"
-            : "profile \(awsRegistration.chain.selected.name)"
-        let config = """
-        [\(section)]
-        credential_process = /usr/local/bin/av aws-credentials\(awsRegistration.generation == .officialV2 ? " official-v2" : "")
-        region = \(awsRegistration.chain.region)
-
-        """
+        let config = awsRegistration.chain.launcherConfig(generation: awsRegistration.generation)
         return AuthorizationFulfillmentTransaction(material: ApprovedFulfillmentMaterial(
             payload: ApprovedPayload(secrets: [:], value: config),
             awsRegistration: registration
@@ -10265,6 +10301,13 @@ private final class ApprovalServer: @unchecked Sendable {
         _ registration: AWSRegistration,
         parentPID: pid_t
     ) async throws -> AWSCredentials {
+        if let profile = registration.chain.s3Profile {
+            let values = try secretValueCustody.load(registration.secretValues, names: [profile.secretName])
+            guard let stored = values[profile.secretName] else {
+                throw AppError("Selected S3 access keys are unavailable")
+            }
+            return try profile.credentials(from: stored)
+        }
         let selectedKeys: [String: String]
         do {
             selectedKeys = try secretValueCustody.load(
@@ -10996,7 +11039,7 @@ private func classifySecretGateRequest(
     case "uv":
         return uvRequestClassification(request.args)
     case "aws":
-        if awsRequestMayUseLongLivedCredentials(request) { return .secretDump }
+        if request.op == "aws-s3" || awsRequestMayUseLongLivedCredentials(request) { return .secretDump }
         return awsRequestIsReadOnly(awsCommandWords(request)) ? .readOnly : .mutating
     case "brew":
         return brewRequestClassification(request.args)
@@ -17774,6 +17817,7 @@ private func runApprovalSelfCheck() -> Int32 {
     let avSigning = SigningInfo(identifier: "com.automicvault.av", teamIdentifier: "TEAM")
     func awsRequest(
         target: String = "/opt/homebrew/bin/aws",
+        op: String = "inject",
         keys: [String] = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
         args: [String] = ["s3", "ls"],
         shebangScript: String? = nil,
@@ -17783,7 +17827,7 @@ private func runApprovalSelfCheck() -> Int32 {
         envConflicts: [String] = []
     ) -> ApprovalRequest {
         ApprovalRequest(
-            op: "inject",
+            op: op,
             keys: keys,
             target: target,
             args: args,
@@ -17808,7 +17852,7 @@ private func runApprovalSelfCheck() -> Int32 {
         hardened: true,
         secretGate: SecretGateDescriptor(
             id: "aws",
-            keyPatterns: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+            keyPatterns: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_S3_PROFILE_*"],
             routes: [SecretGateRoute(
                 operation: "inject",
                 scriptPath: nil,
@@ -17817,10 +17861,31 @@ private func runApprovalSelfCheck() -> Int32 {
                 keyPatterns: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
                 replaceExistingEnv: false,
                 allowMissingKeys: false
+            ), SecretGateRoute(
+                operation: "aws-s3",
+                scriptPath: nil,
+                targetPath: AWSRuntimeGeneration.officialV2.target,
+                callerIdentifiers: ["com.automicvault.av"],
+                keyPatterns: ["AWS_S3_PROFILE_*"],
+                replaceExistingEnv: false,
+                allowMissingKeys: false
             )]
         )
     )
     let awsDescriptor = awsMetadata.secretGate!
+    let s3Keys = ["AWS_S3_PROFILE_7363772D646576"]
+    let s3Request = awsRequest(target: AWSRuntimeGeneration.officialV2.target, op: "aws-s3", keys: s3Keys)
+    let s3Gate = matchingSecretGateDefinition(request: s3Request, signing: avSigning, descriptors: [awsDescriptor])
+    guard s3Gate?.id == "aws",
+          classifySecretGateRequest(gateID: "aws", request: s3Request) == .secretDump,
+          matchingSecretGateDefinition(
+              request: awsRequest(target: s3Request.target, keys: s3Keys),
+              signing: avSigning, descriptors: [awsDescriptor]
+          ) == nil,
+          matchingSecretGateDefinition(
+              request: awsRequest(op: "aws-s3", keys: s3Keys), signing: avSigning, descriptors: [awsDescriptor]
+          ) == nil
+    else { return 1 }
     let blessedRequest = awsRequest(shebangScript: "/tmp/script", scriptData: Data("script".utf8))
     let blessedScript = BlessedScript(
         path: "/tmp/script",

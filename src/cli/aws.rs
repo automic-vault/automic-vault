@@ -1,7 +1,7 @@
 use super::credential_xpc::*;
 use std::ffi::{CString, OsString};
 use std::fs::File;
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -128,6 +128,52 @@ fn validate_helper_version(version: &str) -> Result<(), String> {
     }
 }
 
+fn read_config() -> Result<Vec<u8>, String> {
+    const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+    let path = std::env::var_os("AWS_CONFIG_FILE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aws/config")))
+        .ok_or_else(|| "HOME and AWS_CONFIG_FILE are not set".to_string())?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err("AWS config must be a regular file".into());
+    }
+    let mut config = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut config)
+        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+    if config.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("AWS config exceeds 256 KiB".into());
+    }
+    Ok(config)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct AwsS3Profile {
+    pub endpoint: String,
+    pub secret_name: String,
+}
+
+pub(crate) fn s3_profile(profile: &str) -> Result<AwsS3Profile, String> {
+    let config = read_config()?;
+    let response = xpc_request("aws-s3-profile", |message| unsafe {
+        xpc_set_string(message, "aws_profile", profile)?;
+        xpc_set_data(message, "aws_config", &config);
+        Ok(())
+    })?;
+    serde_json::from_str(&response).map_err(|_| "invalid AWS S3 profile from Automic Vault".into())
+}
+
 fn launch(generation: AwsGeneration, args: Vec<OsString>) -> Result<i32, String> {
     let target = real_aws_path(generation);
     if !target.is_file() {
@@ -143,19 +189,7 @@ fn launch(generation: AwsGeneration, args: Vec<OsString>) -> Result<i32, String>
         ("default".into(), None)
     } else {
         let profile = selected_profile(&args)?;
-        let config_path = std::env::var_os("AWS_CONFIG_FILE")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".aws/config"))
-            })
-            .ok_or_else(|| "HOME and AWS_CONFIG_FILE are not set".to_string())?;
-        let config = match std::fs::read(&config_path) {
-            Ok(config) => config,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => {
-                return Err(format!("failed to read {}: {error}", config_path.display()));
-            }
-        };
+        let config = read_config()?;
         let cwd = crate::path_security::current_working_directory_utf8()?;
         let words = args
             .iter()
