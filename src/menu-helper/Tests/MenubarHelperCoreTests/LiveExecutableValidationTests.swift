@@ -80,6 +80,15 @@ private struct LiveValidationFixture {
         guard command.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
     }
 
+    func damageUnreadPage() throws {
+        let bytes = try Data(contentsOf: executable)
+        let marker = try #require(bytes.range(of: Data("AV_LIVE_VALIDATION_PAYLOAD".utf8)))
+        let file = try FileHandle(forWritingTo: executable)
+        try file.seek(toOffset: UInt64(marker.lowerBound + 24 * 1024 * 1024))
+        try file.write(contentsOf: Data([255]))
+        try file.close()
+    }
+
     func response() throws -> String {
         var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
         guard poll(&descriptor, 1, 5_000) > 0 else { throw CocoaError(.fileReadUnknown) }
@@ -139,17 +148,25 @@ private struct LiveValidationFixture {
     #expect(fixture.identity() == nil)
 }
 
+@Test func repeatedAppValidationRejectsChangedUnreadPages() throws {
+    let fixture = try LiveValidationFixture()
+    defer { fixture.cleanup() }
+    func validate() throws -> OSStatus {
+        var code: SecStaticCode?
+        try #require(SecStaticCodeCreateWithPath(fixture.app.resolvingSymlinksInPath() as CFURL, [], &code) == errSecSuccess)
+        return validateAppBundleMainExecutable(try #require(code))
+    }
+    try #require(try validate() == errSecSuccess)
+    try fixture.damageUnreadPage()
+    #expect(try validate() != errSecSuccess)
+}
+
 @Test(arguments: [false, true])
 func liveExecutableReliesOnKernelForUnreadPageIntegrity(standalone: Bool) throws {
     let fixture = try LiveValidationFixture(helper: standalone, hardLink: standalone)
     defer { fixture.cleanup() }
     let original = try #require(fixture.identity())
-    let bytes = try Data(contentsOf: fixture.executable)
-    let marker = try #require(bytes.range(of: Data("AV_LIVE_VALIDATION_PAYLOAD".utf8)))
-    let file = try FileHandle(forWritingTo: fixture.executable)
-    try file.seek(toOffset: UInt64(marker.lowerBound + 24 * 1024 * 1024))
-    try file.write(contentsOf: Data([255]))
-    try file.close()
+    try fixture.damageUnreadPage()
     #expect(fixture.identity() == original)
     var disk: SecStaticCode?
     try #require(SecStaticCodeCreateWithPath(fixture.executable as CFURL, [], &disk) == errSecSuccess)
