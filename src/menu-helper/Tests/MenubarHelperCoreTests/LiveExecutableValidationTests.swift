@@ -354,3 +354,27 @@ func liveStandaloneSigningPreservesRuntimeExceptions(entitlement: String) throws
     #expect(SecStaticCodeCheckValidity(standalone, SecCSFlags(rawValue: kSecCSDoNotValidateExecutable), nil) != errSecSuccess)
     #expect(fixture.identity() == nil)
 }
+
+@Test func diskCDHashUsesMetadataOnlyAndRetriesOnlyUnsupportedFlags() {
+    let hash = Data(repeating: 0x42, count: 20)
+    let metadata = [kSecCodeInfoUnique: hash] as CFDictionary
+    var calls: [UInt32] = []
+    let result = untrustedDiskCDHash { flags, info in
+        calls.append(flags.rawValue)
+        guard flags.isEmpty else { return errSecCSInvalidFlags }
+        info = metadata
+        return errSecSuccess
+    }
+    #expect(result == hash)
+    #expect(calls == [1 << 7, 0])
+
+    calls.removeAll()
+    let failure = untrustedDiskCDHash { flags, info in
+        calls.append(flags.rawValue)
+        info = metadata
+        return errSecCSInfoPlistFailed
+    }
+    #expect(failure == nil)
+    #expect(calls == [1 << 7])
+    #expect(untrustedDiskCDHash { _, _ in errSecSuccess } == nil)
+}
