@@ -158,6 +158,10 @@ pub(crate) fn run_aws(
             digest.as_str(),
         )
     }))?;
+    // Recheck as the invoking user before removing any plaintext credentials.
+    if !has_test_stub {
+        aws_release::current_release_valid()?;
+    }
     if !is_aws_stub(&aws_stub_path()) {
         return Err(format!(
             "installed AWS launcher at {AWS_STUB_PATH} failed verification"
