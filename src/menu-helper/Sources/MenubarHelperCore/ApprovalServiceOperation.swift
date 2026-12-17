@@ -30,6 +30,7 @@ public enum ApprovalServiceOperation: String, CaseIterable, Sendable {
     case sshSign = "ssh-sign"
     case sshIdentities = "ssh-identities"
     case proxyStart = "proxy-start"
+    case awsS3Profile = "aws-s3-profile"
     case awsCredentials = "aws-credentials"
     case dockerGet = "docker-get"
     case goatGet = "goat-get"

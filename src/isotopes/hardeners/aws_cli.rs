@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,7 +12,8 @@ use super::{
 
 const AWS_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
 const AWS_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
-const AWS_HARDEN_PROFILE: &str = "default";
+const AWS_DEFAULT_PROFILE: &str = "default";
+const AWS_S3_PROFILE_PATTERN: &str = "AWS_S3_PROFILE_*";
 const AWS_STUB: &str = include_str!("aws");
 // Exact native-helper launcher used before the official AWS distribution migration.
 const HOMEBREW_AWS_STUB: &str = include_str!("aws.homebrew");
@@ -28,13 +29,21 @@ unsafe extern "C" {
     fn geteuid() -> u32;
 }
 
-pub(crate) fn run_aws(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
+pub(crate) fn run_aws(
+    stdout: &mut dyn Write,
+    yes: bool,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    let profile = profile.unwrap_or(AWS_DEFAULT_PROFILE);
     let has_test_stub = crate::test_env_var("AUTOMIC_VAULT_TEST_AWS_STUB_PATH").is_some();
     PRIVILEGE_MODE.require_user("aws", has_test_stub)?;
     let is_root = super::effective_uid() == 0;
     if !has_test_stub {
         crate::cli::ensure_aws_helper_ready()?;
     }
+    let s3_profile = (profile != AWS_DEFAULT_PROFILE)
+        .then(|| crate::cli::aws::s3_profile(profile))
+        .transpose()?;
     let keep_release = !has_test_stub && aws_release::current_release_valid().is_ok();
     let has_test_keychain = crate::test_keychain_dir().is_some();
     let should_import_credentials = should_import_aws_credentials(is_root, has_test_keychain);
@@ -44,18 +53,27 @@ pub(crate) fn run_aws(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
         None
     };
     let credentials = if let Some(credentials_path) = &credentials_path {
-        read_aws_credentials(credentials_path, AWS_HARDEN_PROFILE)?
+        read_aws_credentials(credentials_path, profile)?
     } else {
         None
     };
 
     writeln!(stdout, "╭─ harden aws").ok();
     writeln!(stdout, "│").ok();
-    writeln!(
-        stdout,
-        "◆ This will install AWS's official CLI release and use Automic Vault for temporary AWS credentials."
-    )
-    .ok();
+    if let Some(binding) = &s3_profile {
+        writeln!(
+            stdout,
+            "◆ This will use the original access keys for profile {profile} at {}.",
+            binding.endpoint
+        )
+        .ok();
+    } else {
+        writeln!(
+            stdout,
+            "◆ This will install AWS's official CLI release and use Automic Vault for temporary AWS credentials."
+        )
+        .ok();
+    }
     writeln!(stdout, "│").ok();
     if keep_release {
         writeln!(stdout, "├─ keep the verified AWS CLI release").ok();
@@ -86,20 +104,20 @@ pub(crate) fn run_aws(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
         if credentials.is_some() {
             writeln!(
                 stdout,
-                "├─ import {AWS_HARDEN_PROFILE} keys from {} into the login keychain",
+                "├─ import {profile} keys from {} into the login keychain",
                 credentials_path.display()
             )
             .ok();
             writeln!(
                 stdout,
-                "├─ delete {AWS_HARDEN_PROFILE} plaintext keys from {}",
+                "├─ delete {profile} plaintext keys from {}",
                 credentials_path.display()
             )
             .ok();
         } else {
             writeln!(
                 stdout,
-                "├─ no {AWS_HARDEN_PROFILE} plaintext keys found in {}",
+                "├─ no {profile} plaintext keys found in {}",
                 credentials_path.display()
             )
             .ok();
@@ -126,7 +144,11 @@ pub(crate) fn run_aws(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
         Some((temporary, version, digest))
     };
     if let Some(credentials) = &credentials {
-        import_aws_credentials(credentials)?;
+        if let Some(binding) = &s3_profile {
+            import_s3_credentials(credentials, binding)?;
+        } else {
+            import_aws_credentials(credentials)?;
+        }
         writeln!(stdout, "├─ imported keys").ok();
     }
     install_privileged(download.as_ref().map(|(directory, version, digest)| {
@@ -136,15 +158,19 @@ pub(crate) fn run_aws(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
             digest.as_str(),
         )
     }))?;
-    if credentials.is_some() {
-        let credentials_path = credentials_path.as_ref().unwrap();
-        delete_aws_credentials(credentials_path, AWS_HARDEN_PROFILE)?;
-        writeln!(stdout, "├─ deleted plaintext keys").ok();
+    // Recheck as the invoking user before removing any plaintext credentials.
+    if !has_test_stub {
+        aws_release::current_release_valid()?;
     }
     if !is_aws_stub(&aws_stub_path()) {
         return Err(format!(
             "installed AWS launcher at {AWS_STUB_PATH} failed verification"
         ));
+    }
+    if let Some(credentials) = &credentials {
+        let credentials_path = credentials_path.as_ref().unwrap();
+        delete_aws_credentials(credentials_path, profile, credentials)?;
+        writeln!(stdout, "├─ deleted plaintext keys").ok();
     }
     writeln!(stdout, "╰─ hardened aws").ok();
     super::write_secret_gate_notice(stdout, "aws");
@@ -253,7 +279,7 @@ pub(crate) fn secret_gate() -> SecretGateDescriptor {
     ];
     SecretGateDescriptor {
         id: "aws",
-        key_patterns: keys.clone(),
+        key_patterns: [keys.clone(), vec![AWS_S3_PROFILE_PATTERN.to_string()]].concat(),
         routes: [aws_release::TARGET_PATH, AWS_HOMEBREW_TARGET_PATH]
             .into_iter()
             .map(|target| SecretGateRoute {
@@ -265,6 +291,15 @@ pub(crate) fn secret_gate() -> SecretGateDescriptor {
                 replace_existing_env: false,
                 allow_missing_keys: false,
             })
+            .chain([SecretGateRoute {
+                operation: "aws-s3",
+                script_path: None,
+                target_path: aws_release::TARGET_PATH.to_string(),
+                caller_identifiers: vec!["com.automicvault.av"],
+                key_patterns: vec![AWS_S3_PROFILE_PATTERN.to_string()],
+                replace_existing_env: false,
+                allow_missing_keys: false,
+            }])
             .collect(),
     }
 }
@@ -400,7 +435,11 @@ struct TemporaryDirectory {
 
 impl TemporaryDirectory {
     fn new(label: &str) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
+        Self::in_directory(&std::env::temp_dir(), label)
+    }
+
+    fn in_directory(parent: &Path, label: &str) -> Result<Self, String> {
+        let path = parent.join(format!(
             "automic-vault-{label}.{}.{}",
             std::process::id(),
             SystemTime::now()
@@ -408,10 +447,10 @@ impl TemporaryDirectory {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        fs::create_dir(&path)
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
             .map_err(|err| format!("failed to create {}: {err}", path.display()))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
-            .map_err(|err| format!("failed to protect {}: {err}", path.display()))?;
         Ok(Self { path })
     }
 }
@@ -448,44 +487,87 @@ fn read_aws_credentials(path: &Path, profile: &str) -> Result<Option<AwsCredenti
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("failed to read {}: {err}", path.display())),
     };
-    parse_aws_credentials(&contents, profile)
+    Ok(parse_aws_credentials(&contents, profile)?.map(|(credentials, _)| credentials))
 }
 
-fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCredentials>, String> {
+// Return the exact lines that supplied the pair so removal cannot interpret
+// profile boundaries or option syntax differently from import.
+fn parse_aws_credentials(
+    contents: &str,
+    profile: &str,
+) -> Result<Option<(AwsCredentials, [usize; 2])>, String> {
     let mut in_profile = false;
     let mut access_key_id = None;
     let mut secret_access_key = None;
+    let mut found_profile = false;
 
-    for line in contents.lines() {
+    for (index, line) in contents.lines().enumerate() {
+        let ambiguous = || format!("ambiguous AWS credentials syntax on line {}", index + 1);
+        if line.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(ambiguous());
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(section) = section_name(trimmed) {
+        // An indented header can be a continuation. A trailing comment
+        // can hide a section change from a parser looking for a final ']'.
+        if trimmed.starts_with('[') {
+            let section = line
+                .trim_end()
+                .strip_prefix('[')
+                .and_then(|name| name.strip_suffix(']'))
+                .ok_or_else(ambiguous)?;
+            // ConfigParser inherits [DEFAULT] options across profiles.
+            if section == "DEFAULT"
+                || section.is_empty()
+                || section.trim() != section
+                || section.contains(['[', ']'])
+            {
+                return Err(ambiguous());
+            }
             in_profile = section == profile;
+            if in_profile && std::mem::replace(&mut found_profile, true) {
+                return Err(format!(
+                    "duplicate AWS credentials section for profile {profile}"
+                ));
+            }
             continue;
         }
         if !in_profile {
             continue;
         }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            continue;
-        };
+        if line.starts_with(char::is_whitespace) {
+            return Err(ambiguous());
+        }
+        let (key, value) = trimmed.split_once(['=', ':']).ok_or_else(ambiguous)?;
         let value = value.trim();
-        match key.trim() {
-            "aws_access_key_id" if !value.is_empty() => access_key_id = Some(value.to_string()),
-            "aws_secret_access_key" if !value.is_empty() => {
-                secret_access_key = Some(value.to_string())
+        let key = key.trim().to_ascii_lowercase();
+        let slot = match key.as_str() {
+            "aws_access_key_id" => &mut access_key_id,
+            "aws_secret_access_key" => &mut secret_access_key,
+            "aws_session_token" | "aws_security_token" => {
+                return Err(format!(
+                    "AWS profile {profile} contains temporary credentials"
+                ));
             }
-            _ => {}
+            _ => continue,
+        };
+        if value.is_empty() || slot.replace((value.to_string(), index)).is_some() {
+            return Err(format!(
+                "AWS profile {profile} has an empty or duplicate {key}"
+            ));
         }
     }
 
     match (access_key_id, secret_access_key) {
-        (Some(access_key_id), Some(secret_access_key)) => Ok(Some(AwsCredentials {
-            access_key_id,
-            secret_access_key,
-        })),
+        (Some((access_key_id, id_line)), Some((secret_access_key, secret_line))) => Ok(Some((
+            AwsCredentials {
+                access_key_id,
+                secret_access_key,
+            },
+            [id_line, secret_line],
+        ))),
         (None, None) => Ok(None),
         _ => Err(format!(
             "AWS shared credentials file has incomplete AWS keys for profile {profile}"
@@ -493,42 +575,71 @@ fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCred
     }
 }
 
-fn delete_aws_credentials(path: &Path, profile: &str) -> Result<(), String> {
-    let contents = fs::read_to_string(path)
-        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
-    let cleaned = remove_aws_credentials(&contents, profile);
-    fs::write(path, cleaned).map_err(|err| format!("failed to write {}: {err}", path.display()))
-}
-
-fn remove_aws_credentials(contents: &str, profile: &str) -> String {
-    let mut in_profile = false;
-    let mut out = String::new();
-    for line in contents.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if let Some(section) = section_name(trimmed) {
-            in_profile = section == profile;
-        }
-        if in_profile
-            && trimmed.split_once('=').is_some_and(|(key, _)| {
-                matches!(key.trim(), "aws_access_key_id" | "aws_secret_access_key")
-            })
-        {
-            continue;
-        }
-        out.push_str(line);
+fn delete_aws_credentials(
+    path: &Path,
+    profile: &str,
+    imported: &AwsCredentials,
+) -> Result<(), String> {
+    let path = fs::canonicalize(path)
+        .map_err(|err| format!("failed to resolve {}: {err}", path.display()))?;
+    let read = || {
+        fs::read_to_string(&path).map_err(|err| format!("failed to read {}: {err}", path.display()))
+    };
+    let changed = || {
+        format!(
+            "AWS credentials for profile {profile} changed during hardening; plaintext was left in place"
+        )
+    };
+    let contents = read()?;
+    let lines = match parse_aws_credentials(&contents, profile)? {
+        None => return Ok(()),
+        Some((ref current, lines)) if current == imported => lines,
+        Some(_) => return Err(changed()),
+    };
+    let cleaned = remove_aws_credentials(&contents, lines);
+    let parent = path
+        .parent()
+        .ok_or("AWS credentials file has no parent directory")?;
+    let directory = TemporaryDirectory::in_directory(parent, "aws-credentials")?;
+    let staged = directory.path.join("credentials");
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&staged)
+        .map_err(|err| format!("failed to stage replacement AWS credentials file: {err}"))?;
+    file.write_all(cleaned.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|err| format!("failed to write replacement AWS credentials file: {err}"))?;
+    if read()? != contents {
+        return Err(changed());
     }
-    out
+    fs::rename(staged, &path).map_err(|err| format!("failed to replace {}: {err}", path.display()))
 }
 
-fn section_name(line: &str) -> Option<&str> {
-    line.strip_prefix('[')
-        .and_then(|line| line.strip_suffix(']'))
-        .map(str::trim)
+fn remove_aws_credentials(contents: &str, lines: [usize; 2]) -> String {
+    contents
+        .split_inclusive('\n')
+        .enumerate()
+        .filter_map(|(index, line)| (!lines.contains(&index)).then_some(line))
+        .collect()
 }
 
 fn import_aws_credentials(credentials: &AwsCredentials) -> Result<(), String> {
     store_keychain_secret(AWS_ACCESS_KEY_ID, &credentials.access_key_id)?;
     store_keychain_secret(AWS_SECRET_ACCESS_KEY, &credentials.secret_access_key)
+}
+
+fn import_s3_credentials(
+    credentials: &AwsCredentials,
+    profile: &crate::cli::aws::AwsS3Profile,
+) -> Result<(), String> {
+    let value = serde_json::json!({
+        "endpoint": profile.endpoint,
+        "accessKeyID": credentials.access_key_id,
+        "secretAccessKey": credentials.secret_access_key,
+    });
+    crate::secrets::store_secret_if_absent_or_equal(&profile.secret_name, &value.to_string())
 }
 
 pub(crate) fn store_keychain_secret(account: &str, value: &str) -> Result<(), String> {
@@ -632,7 +743,7 @@ mod tests {
         for launcher in [LEGACY_AWS_STUB, HOMEBREW_AWS_STUB] {
             fs::write(&aws_stub, launcher).unwrap();
             let mut stdout = Vec::new();
-            run_aws(&mut stdout, true).unwrap();
+            run_aws(&mut stdout, true, None).unwrap();
             assert_eq!(fs::read_to_string(&aws_stub).unwrap(), AWS_STUB);
             let stdout = String::from_utf8(stdout).unwrap();
             assert!(stdout.contains("run sudo to install the verified AWS release and launcher"));
@@ -673,7 +784,7 @@ mod tests {
         }
 
         let mut stdout = Vec::new();
-        run_aws(&mut stdout, true).unwrap();
+        run_aws(&mut stdout, true, None).unwrap();
 
         unsafe {
             std::env::remove_var("AUTOMIC_VAULT_TEST_EUID");
@@ -696,22 +807,51 @@ mod tests {
                 "default"
             )
             .unwrap(),
-            Some(AwsCredentials {
-                access_key_id: "AKIA".to_string(),
-                secret_access_key: "secret".to_string()
-            })
+            Some((
+                AwsCredentials {
+                    access_key_id: "AKIA".to_string(),
+                    secret_access_key: "secret".to_string()
+                },
+                [1, 2]
+            ))
         );
     }
 
     #[test]
     fn removes_only_selected_profile_keys() {
+        let contents = "[default]\r\nAWS_SECRET_ACCESS_KEY: secret==\r\nregion = us-east-1\r\naws_access_key_id = AKIA\r\n[dev]\r\naws_access_key_id = keep";
+        let (credentials, lines) = parse_aws_credentials(contents, "default").unwrap().unwrap();
+        assert_eq!(credentials.secret_access_key, "secret==");
         assert_eq!(
-            remove_aws_credentials(
-                "[default]\naws_access_key_id = AKIA\nregion = us-east-1\naws_secret_access_key = secret\n[dev]\naws_access_key_id = keep\n",
-                "default"
-            ),
-            "[default]\nregion = us-east-1\n[dev]\naws_access_key_id = keep\n"
+            remove_aws_credentials(contents, lines),
+            "[default]\r\nregion = us-east-1\r\n[dev]\r\naws_access_key_id = keep"
         );
+    }
+
+    #[test]
+    fn ambiguous_credentials_cannot_migrate_or_delete_another_profiles_keys() {
+        let directory = TemporaryDirectory::new("aws-ambiguous").unwrap();
+        let path = directory.path.join("credentials");
+        let keys = "aws_access_key_id=AWS\naws_secret_access_key=secret\n";
+        let imported = AwsCredentials {
+            access_key_id: "AWS".into(),
+            secret_access_key: "secret".into(),
+        };
+        for prefix in [
+            "[scw-dev]\nregion=fr-par\n[production] # AWS prod\n",
+            "[scw-dev]\nregion=fr-par\n  [production]\n",
+            "[ scw-dev ]\n",
+            "[DEFAULT]\naws_session_token = inherited\n[scw-dev]\n",
+            "[scw-dev]\n\u{1c}[production]\n",
+            "[scw-dev]\nregion=fr-par\r[production]\n",
+            "[scw-dev]\noption=value\n  ",
+        ] {
+            let contents = format!("{prefix}{keys}");
+            fs::write(&path, &contents).unwrap();
+            assert!(read_aws_credentials(&path, "scw-dev").is_err());
+            assert!(delete_aws_credentials(&path, "scw-dev", &imported).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
     }
 
     #[test]
@@ -737,7 +877,7 @@ mod tests {
             std::env::set_var("AUTOMIC_VAULT_TEST_AWS_STUB_PATH", &aws_stub);
         }
 
-        run_aws(&mut Vec::new(), true).unwrap();
+        run_aws(&mut Vec::new(), true, None).unwrap();
 
         unsafe {
             std::env::remove_var("AWS_SHARED_CREDENTIALS_FILE");
@@ -759,6 +899,67 @@ mod tests {
             "[default]\nregion = us-east-1\n[dev]\naws_access_key_id = DEV\naws_secret_access_key = dev-secret\n"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn s3_import_binds_destination_and_preserves_other_profiles() {
+        let _guard = crate::global_test_env_lock().lock().unwrap();
+        let directory = TemporaryDirectory::new("s3-import").unwrap();
+        let path = directory.path.join("credentials");
+        let keychain = directory.path.join("keychain");
+        let other_profiles = "[default]\naws_access_key_id = AWS\naws_secret_access_key = aws-secret\n[other]\naws_access_key_id = OTHER\naws_secret_access_key = other-secret\n";
+        let original = format!(
+            "{other_profiles}[scw-dev]\naws_access_key_id = SCW\naws_secret_access_key = scw-secret\n"
+        );
+        fs::write(&path, &original).unwrap();
+        unsafe { std::env::set_var("AUTOMIC_VAULT_TEST_KEYCHAIN_DIR", &keychain) };
+
+        let credentials = read_aws_credentials(&path, "scw-dev").unwrap().unwrap();
+        let mut binding = crate::cli::aws::AwsS3Profile {
+            endpoint: "https://s3.fr-par.scw.cloud".into(),
+            secret_name: "AWS_S3_PROFILE_7363772D646576".into(),
+        };
+        let first = import_s3_credentials(&credentials, &binding);
+        let retry = import_s3_credentials(&credentials, &binding);
+        binding.endpoint = "https://s3.nl-ams.scw.cloud".into();
+        let overwrite = import_s3_credentials(&credentials, &binding);
+        unsafe { std::env::remove_var("AUTOMIC_VAULT_TEST_KEYCHAIN_DIR") };
+
+        first.unwrap();
+        retry.unwrap();
+        assert!(overwrite.is_err());
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(keychain.join(binding.secret_name)).unwrap())
+                .unwrap();
+        assert_eq!(stored["endpoint"], "https://s3.fr-par.scw.cloud");
+        assert_eq!(stored["accessKeyID"], "SCW");
+        assert_eq!(stored["secretAccessKey"], "scw-secret");
+
+        fs::write(&path, original.replace("scw-secret", "rotated")).unwrap();
+        assert!(delete_aws_credentials(&path, "scw-dev", &credentials).is_err());
+        assert!(fs::read_to_string(&path).unwrap().contains("rotated"));
+        fs::write(&path, original).unwrap();
+        delete_aws_credentials(&path, "scw-dev", &credentials).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{other_profiles}[scw-dev]\n")
+        );
+    }
+
+    #[test]
+    fn aws_import_rejects_ambiguous_or_temporary_pairs() {
+        let pair = "[scw-dev]\naws_access_key_id=SCW\naws_secret_access_key=secret\n";
+        for extra in [
+            "AWS_ACCESS_KEY_ID=other",
+            "aws_session_token=token",
+            "aws_session_token: token==",
+            "AWS_SECURITY_TOKEN: token",
+            "aws_secret_access_key: other",
+            "  continued",
+            "[scw-dev]",
+        ] {
+            assert!(parse_aws_credentials(&format!("{pair}{extra}\n"), "scw-dev").is_err());
+        }
     }
 
     fn temp_path(label: &str) -> PathBuf {

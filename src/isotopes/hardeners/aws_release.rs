@@ -109,6 +109,8 @@ pub(crate) fn current_release_valid() -> Result<(), String> {
     if !link_metadata.file_type().is_symlink()
         || link_metadata.uid() != required_uid
         || link_metadata.gid() != required_gid
+        // Root must also reject a link that ordinary users cannot read.
+        || link_metadata.mode() & 0o444 != 0o444
     {
         return Err("official AWS CLI current release link has unsafe identity or type".into());
     }
@@ -460,8 +462,35 @@ fn install_payload(root: &Path, payload: &Path, version: &str, sha256: &str) -> 
     let link = root.join(format!(".current.{}", now_nanos()));
     std::os::unix::fs::symlink(Path::new("versions").join(&release_name), &link)
         .map_err(|err| format!("failed to stage AWS current release link: {err}"))?;
+    #[cfg(target_os = "macos")]
+    set_release_link_mode(&link, 0o755)?;
     fs::rename(&link, root.join("current"))
         .map_err(|err| format!("failed to activate official AWS CLI: {err}"))?;
+    Ok(())
+}
+
+// Darwin applies the installer’s umask to symlinks and checks their read
+// permissions for readlink. Never change the target or the process umask.
+#[cfg(target_os = "macos")]
+fn set_release_link_mode(link: &Path, mode: libc::mode_t) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(link.as_os_str().as_bytes())
+        .map_err(|_| "invalid AWS release link path")?;
+    // SAFETY: path is NUL-terminated and remains live for this call.
+    if unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            mode,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(format!(
+            "failed to set AWS release link permissions: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
     Ok(())
 }
 
@@ -1069,6 +1098,24 @@ mod tests {
         assert!(download_url("../../latest").is_err());
         assert!(require_expected_version("2.36.22", "2.36.22").is_ok());
         assert!(require_expected_version("2.36.21", "2.36.22").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn release_link_mode_does_not_modify_its_target() {
+        let root = temp_path("release-link");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+        let link = root.join("current");
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        set_release_link_mode(&link, 0o700).unwrap();
+        assert_eq!(link.symlink_metadata().unwrap().mode() & 0o777, 0o700);
+        set_release_link_mode(&link, 0o755).unwrap();
+        assert_eq!(link.symlink_metadata().unwrap().mode() & 0o777, 0o755);
+        assert_eq!(target.metadata().unwrap().mode() & 0o777, 0o555);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

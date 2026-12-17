@@ -580,6 +580,11 @@ mod tests {
         assert_eq!(gate("gh")["id"], "gh");
         assert_eq!(gate("supabase")["id"], "supabase");
         assert_eq!(gate("aws")["routes"][0]["operation"], "inject");
+        assert_eq!(gate("aws")["routes"][2]["operation"], "aws-s3");
+        assert_eq!(
+            gate("aws")["routes"][2]["key_patterns"],
+            serde_json::json!(["AWS_S3_PROFILE_*"])
+        );
         assert_eq!(gate("brew")["id"], "brew");
         assert_eq!(gate("brew")["routes"][0]["operation"], "authorize");
         assert_eq!(gate("brew")["key_patterns"], serde_json::json!([]));
