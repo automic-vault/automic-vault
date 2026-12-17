@@ -80,16 +80,30 @@ public func liveExecutableCodeIdentity(pid: pid_t, executableURL: URL) -> Data? 
     guard let live = liveProcessSigningInformation(pid: pid),
           let liveHash = live.information[kSecCodeInfoUnique] as? Data else { return nil }
     let diskHash = withExecutableCode(at: executableURL, offset: live.offset) { code -> Data? in
-        // Security can log errSecCSInfoPlistFailed (-67030) here even on success:
-        // /dev/fd exposes the executable without the app's external Info.plist.
-        // Only compare the CDHash. The live check above must still validate signed
-        // metadata, and standalone signature failures remain fatal (see #457).
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess else { return nil }
-        return (info as? [CFString: Any])?[kSecCodeInfoUnique] as? Data
+        untrustedDiskCDHash { flags, info in
+            SecCodeCopySigningInformation(code, flags, &info)
+        }
     }
     // Disk metadata grants no authority: its hash must match the validated live code.
     return diskHash == liveHash ? liveHash : nil
+}
+
+// /dev/fd has no enclosing Info.plist. The default metadata query can log
+// -67030 while returning a valid hash (#457). Apple's SecCodePriv.h defines
+// this option for metadata only. Never use it for live or static validation.
+func untrustedDiskCDHash(
+    copyInformation: (SecCSFlags, inout CFDictionary?) -> OSStatus
+) -> Data? {
+    let skipCodeDirectoryValidation = SecCSFlags(rawValue: 1 << 7)
+    var info: CFDictionary?
+    var status = copyInformation(skipCodeDirectoryValidation, &info)
+    if status == errSecCSInvalidFlags {
+        // Older systems may only support the original query.
+        info = nil
+        status = copyInformation([], &info)
+    }
+    guard status == errSecSuccess else { return nil }
+    return (info as? [CFString: Any])?[kSecCodeInfoUnique] as? Data
 }
 
 private func withExecutableCode<T>(at url: URL, offset: Int64, _ body: (SecStaticCode) -> T?) -> T? {
