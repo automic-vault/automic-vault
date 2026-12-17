@@ -199,6 +199,8 @@ import Testing
 }
 
 @Test(arguments: [
+    "endpoint_url = https://example.com\n[DEFAULT]\ncredential_process = external",
+    "endpoint_url = https://example.com\n  [profile other]\nregion = us-east-1",
     "[profile other] # separate section\nendpoint_url = https://other.example",
     "[profile other] ; separate section\nendpoint_url = https://other.example",
     "services = qa\n[services qa]\n[services other] # separate section\ns3 =\n  endpoint_url = https://other.example",

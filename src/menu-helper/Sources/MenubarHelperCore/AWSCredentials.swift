@@ -70,7 +70,7 @@ public struct AWSProfileChain: Equatable, Sendable {
             if line.hasPrefix("[") {
                 // Never carry the preceding profile into an ambiguous section.
                 let rawName = String(line.dropFirst().dropLast())
-                guard line.hasSuffix("]"), !rawName.isEmpty,
+                guard rawLine.first == "[", line.hasSuffix("]"), !rawName.isEmpty, rawName != "DEFAULT",
                       !rawName.contains("]"), !rawName.contains("["),
                       rawName == rawName.trimmingCharacters(in: .whitespaces) else {
                     throw AWSCredentialError.invalidConfig("invalid section on line \(index + 1)")
