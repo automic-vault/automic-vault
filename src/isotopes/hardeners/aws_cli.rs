@@ -483,21 +483,45 @@ fn read_aws_credentials(path: &Path, profile: &str) -> Result<Option<AwsCredenti
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("failed to read {}: {err}", path.display())),
     };
-    parse_aws_credentials(&contents, profile)
+    Ok(parse_aws_credentials(&contents, profile)?.map(|(credentials, _)| credentials))
 }
 
-fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCredentials>, String> {
+// Return the exact lines that supplied the pair so removal cannot interpret
+// profile boundaries or option syntax differently from import.
+fn parse_aws_credentials(
+    contents: &str,
+    profile: &str,
+) -> Result<Option<(AwsCredentials, [usize; 2])>, String> {
     let mut in_profile = false;
     let mut access_key_id = None;
     let mut secret_access_key = None;
     let mut found_profile = false;
 
-    for line in contents.lines() {
+    for (index, line) in contents.lines().enumerate() {
+        let ambiguous = || format!("ambiguous AWS credentials syntax on line {}", index + 1);
+        if line.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(ambiguous());
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(section) = section_name(trimmed) {
+        // An indented header can be a continuation. A trailing comment
+        // can hide a section change from a parser looking for a final ']'.
+        if trimmed.starts_with('[') {
+            let section = line
+                .trim_end()
+                .strip_prefix('[')
+                .and_then(|name| name.strip_suffix(']'))
+                .ok_or_else(ambiguous)?;
+            // ConfigParser inherits [DEFAULT] options across profiles.
+            if section == "DEFAULT"
+                || section.is_empty()
+                || section.trim() != section
+                || section.contains(['[', ']'])
+            {
+                return Err(ambiguous());
+            }
             in_profile = section == profile;
             if in_profile && std::mem::replace(&mut found_profile, true) {
                 return Err(format!(
@@ -509,9 +533,10 @@ fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCred
         if !in_profile {
             continue;
         }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            continue;
-        };
+        if line.starts_with(char::is_whitespace) {
+            return Err(ambiguous());
+        }
+        let (key, value) = trimmed.split_once(['=', ':']).ok_or_else(ambiguous)?;
         let value = value.trim();
         let key = key.trim().to_ascii_lowercase();
         let slot = match key.as_str() {
@@ -524,7 +549,7 @@ fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCred
             }
             _ => continue,
         };
-        if value.is_empty() || slot.replace(value.to_string()).is_some() {
+        if value.is_empty() || slot.replace((value.to_string(), index)).is_some() {
             return Err(format!(
                 "AWS profile {profile} has an empty or duplicate {key}"
             ));
@@ -532,10 +557,13 @@ fn parse_aws_credentials(contents: &str, profile: &str) -> Result<Option<AwsCred
     }
 
     match (access_key_id, secret_access_key) {
-        (Some(access_key_id), Some(secret_access_key)) => Ok(Some(AwsCredentials {
-            access_key_id,
-            secret_access_key,
-        })),
+        (Some((access_key_id, id_line)), Some((secret_access_key, secret_line))) => Ok(Some((
+            AwsCredentials {
+                access_key_id,
+                secret_access_key,
+            },
+            [id_line, secret_line],
+        ))),
         (None, None) => Ok(None),
         _ => Err(format!(
             "AWS shared credentials file has incomplete AWS keys for profile {profile}"
@@ -559,12 +587,12 @@ fn delete_aws_credentials(
         )
     };
     let contents = read()?;
-    match parse_aws_credentials(&contents, profile)? {
+    let lines = match parse_aws_credentials(&contents, profile)? {
         None => return Ok(()),
-        Some(ref current) if current == imported => {}
+        Some((ref current, lines)) if current == imported => lines,
         Some(_) => return Err(changed()),
-    }
-    let cleaned = remove_aws_credentials(&contents, profile);
+    };
+    let cleaned = remove_aws_credentials(&contents, lines);
     let parent = path
         .parent()
         .ok_or("AWS credentials file has no parent directory")?;
@@ -585,31 +613,12 @@ fn delete_aws_credentials(
     fs::rename(staged, &path).map_err(|err| format!("failed to replace {}: {err}", path.display()))
 }
 
-fn remove_aws_credentials(contents: &str, profile: &str) -> String {
-    let mut in_profile = false;
-    let mut out = String::new();
-    for line in contents.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if let Some(section) = section_name(trimmed) {
-            in_profile = section == profile;
-        }
-        if in_profile
-            && trimmed.split_once('=').is_some_and(|(key, _)| {
-                key.trim().eq_ignore_ascii_case("aws_access_key_id")
-                    || key.trim().eq_ignore_ascii_case("aws_secret_access_key")
-            })
-        {
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-fn section_name(line: &str) -> Option<&str> {
-    line.strip_prefix('[')
-        .and_then(|line| line.strip_suffix(']'))
-        .map(str::trim)
+fn remove_aws_credentials(contents: &str, lines: [usize; 2]) -> String {
+    contents
+        .split_inclusive('\n')
+        .enumerate()
+        .filter_map(|(index, line)| (!lines.contains(&index)).then_some(line))
+        .collect()
 }
 
 fn import_aws_credentials(credentials: &AwsCredentials) -> Result<(), String> {
@@ -794,22 +803,51 @@ mod tests {
                 "default"
             )
             .unwrap(),
-            Some(AwsCredentials {
-                access_key_id: "AKIA".to_string(),
-                secret_access_key: "secret".to_string()
-            })
+            Some((
+                AwsCredentials {
+                    access_key_id: "AKIA".to_string(),
+                    secret_access_key: "secret".to_string()
+                },
+                [1, 2]
+            ))
         );
     }
 
     #[test]
     fn removes_only_selected_profile_keys() {
+        let contents = "[default]\r\nAWS_SECRET_ACCESS_KEY: secret==\r\nregion = us-east-1\r\naws_access_key_id = AKIA\r\n[dev]\r\naws_access_key_id = keep";
+        let (credentials, lines) = parse_aws_credentials(contents, "default").unwrap().unwrap();
+        assert_eq!(credentials.secret_access_key, "secret==");
         assert_eq!(
-            remove_aws_credentials(
-                "[default]\naws_access_key_id = AKIA\nregion = us-east-1\naws_secret_access_key = secret\n[dev]\naws_access_key_id = keep\n",
-                "default"
-            ),
-            "[default]\nregion = us-east-1\n[dev]\naws_access_key_id = keep\n"
+            remove_aws_credentials(contents, lines),
+            "[default]\r\nregion = us-east-1\r\n[dev]\r\naws_access_key_id = keep"
         );
+    }
+
+    #[test]
+    fn ambiguous_credentials_cannot_migrate_or_delete_another_profiles_keys() {
+        let directory = TemporaryDirectory::new("aws-ambiguous").unwrap();
+        let path = directory.path.join("credentials");
+        let keys = "aws_access_key_id=AWS\naws_secret_access_key=secret\n";
+        let imported = AwsCredentials {
+            access_key_id: "AWS".into(),
+            secret_access_key: "secret".into(),
+        };
+        for prefix in [
+            "[scw-dev]\nregion=fr-par\n[production] # AWS prod\n",
+            "[scw-dev]\nregion=fr-par\n  [production]\n",
+            "[ scw-dev ]\n",
+            "[DEFAULT]\naws_session_token = inherited\n[scw-dev]\n",
+            "[scw-dev]\n\u{1c}[production]\n",
+            "[scw-dev]\nregion=fr-par\r[production]\n",
+            "[scw-dev]\noption=value\n  ",
+        ] {
+            let contents = format!("{prefix}{keys}");
+            fs::write(&path, &contents).unwrap();
+            assert!(read_aws_credentials(&path, "scw-dev").is_err());
+            assert!(delete_aws_credentials(&path, "scw-dev", &imported).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
     }
 
     #[test]
@@ -910,6 +948,10 @@ mod tests {
         for extra in [
             "AWS_ACCESS_KEY_ID=other",
             "aws_session_token=token",
+            "aws_session_token: token==",
+            "AWS_SECURITY_TOKEN: token",
+            "aws_secret_access_key: other",
+            "  continued",
             "[scw-dev]",
         ] {
             assert!(parse_aws_credentials(&format!("{pair}{extra}\n"), "scw-dev").is_err());
