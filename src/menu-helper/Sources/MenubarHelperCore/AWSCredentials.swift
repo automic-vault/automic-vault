@@ -67,8 +67,14 @@ public struct AWSProfileChain: Equatable, Sendable {
         for (index, rawLine) in config.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
-            if line.hasPrefix("[") && line.hasSuffix("]") {
-                let rawName = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                // Never carry the preceding profile into an ambiguous section.
+                let rawName = String(line.dropFirst().dropLast())
+                guard line.hasSuffix("]"), !rawName.isEmpty,
+                      !rawName.contains("]"), !rawName.contains("["),
+                      rawName == rawName.trimmingCharacters(in: .whitespaces) else {
+                    throw AWSCredentialError.invalidConfig("invalid section on line \(index + 1)")
+                }
                 section = nil
                 serviceSection = nil
                 service = nil
@@ -90,7 +96,10 @@ public struct AWSProfileChain: Equatable, Sendable {
                 sections[section] = [:]
                 continue
             }
-            guard let separator = line.firstIndex(of: "=") else { continue }
+            guard let separator = line.firstIndex(where: { $0 == "=" || $0 == ":" }) else { continue }
+            guard line[separator] == "=" else {
+                throw AWSCredentialError.invalidConfig("unsupported delimiter on line \(index + 1)")
+            }
             let key = line[..<separator].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
             let indent = rawLine.prefix(while: \.isWhitespace).count
@@ -221,7 +230,7 @@ public func validateAWSS3Arguments(_ args: [String], command: [String]) throws {
         throw AWSCredentialError.unsupportedProfile("named static profiles support only aws s3 and aws s3api")
     }
     // AWS CLI accepts unambiguous abbreviations for global options.
-    let overrides = ["--endpoint-url", "--no-verify-ssl", "--ca-bundle", "--debug"]
+    let overrides = ["--endpoint-url", "--no-verify-ssl", "--ca-bundle", "--debug", "--cli-auto-prompt"]
     guard !args.contains(where: { argument in
         let option = argument.prefix(while: { $0 != "=" })
         return option.hasPrefix("--") && overrides.contains { $0.hasPrefix(option) }

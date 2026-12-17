@@ -199,6 +199,10 @@ import Testing
 }
 
 @Test(arguments: [
+    "[profile other] # separate section\nendpoint_url = https://other.example",
+    "[profile other] ; separate section\nendpoint_url = https://other.example",
+    "services = qa\n[services qa]\n[services other] # separate section\ns3 =\n  endpoint_url = https://other.example",
+    "endpoint_url = https://example.com\ncredential_process: external",
     "endpoint_url = http://localhost:9000",
     "endpoint_url = https://user:pass@example.com",
     "endpoint_url = https://example.com?token=secret",
@@ -213,7 +217,10 @@ func rejectsUnsupportedS3ProfileConfigurations(setting: String) {
     }
 }
 
-@Test(arguments: ["--endpoint-url=https://elsewhere.example", "--end", "--no-verify-ssl", "--ca-bundle", "--debug"])
+@Test(arguments: [
+    "--endpoint-url=https://elsewhere.example", "--end", "--no-verify-ssl", "--ca-bundle", "--debug",
+    "--cli-auto-prompt", "--cli-auto",
+])
 func rejectsS3EndpointTLSAndLoggingOverrides(argument: String) {
     #expect(throws: AWSCredentialError.self) {
         try validateAWSS3Arguments(["s3", "ls", argument], command: ["s3", "ls"])
