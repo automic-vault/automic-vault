@@ -367,6 +367,13 @@ const INVALID: &str = "scw requires a flat default configuration with access_key
 // Parse only a closed subset of the CLI's own output. Store one validated
 // record, so denied writes cannot pair a new key with an old secret.
 fn parse(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
+    // YAML can end a comment at separators that split_inclusive would retain.
+    if text
+        .lines()
+        .any(|line| line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']))
+    {
+        return Err(INVALID.into());
+    }
     let mut fields = BTreeMap::new();
     let mut clean = String::new();
     for line in text.split_inclusive('\n') {
@@ -624,6 +631,20 @@ mod tests {
         }
         assert!(environment(Some(&CONFIG.replace("secret_key", "ignored"))).is_err());
     }
+    #[test]
+    fn reject_profiles_hidden_after_yaml_line_breaks() {
+        for sep in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let mixed =
+                format!("{CONFIG}# note{sep}profiles:{sep}  work:{sep}    secret_key: hidden\n");
+            assert!(parse(&mixed).is_err());
+        }
+        let crlf = CONFIG.replace('\n', "\r\n");
+        assert_eq!(
+            parse(&crlf).unwrap().1,
+            parse(CONFIG).unwrap().1.replace('\n', "\r\n")
+        );
+    }
+
     #[test]
     fn only_remove_after_success_and_unchanged_source() {
         let tmp = isotope::TemporaryDirectory::new_in(&std::env::temp_dir(), "scw-config").unwrap();
