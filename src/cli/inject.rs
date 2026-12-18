@@ -105,6 +105,12 @@ pub(crate) fn run_scw(mut args: Vec<OsString>, stderr: &mut dyn Write) -> i32 {
             Some("version" | "--version" | "help" | "--help" | "-h")
         )
     {
+        // Upstream only accepts the version subcommand. Preserve its stdout.
+        if args[0] == "--version" || args[0] == "version" {
+            args[0] = "version".into();
+            let _ = writeln!(stderr, "scw {} (Automic Vault Isotope)", scw::VERSION);
+            let _ = stderr.flush();
+        }
         let error = Command::new(scw::TARGET)
             .args(args)
             .env_clear()
