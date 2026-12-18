@@ -444,7 +444,7 @@ fn aggregate(
             {
                 return false;
             }
-            if matches!(hardener.name, "hcloud" | "doctl") {
+            if matches!(hardener.name, "hcloud" | "doctl" | "scw") {
                 return hardener
                     .detection
                     .commands
@@ -945,6 +945,9 @@ fn manual_stub_repair(hardener: &str, command: &HardenerCommand, stub: &str) -> 
     if hardener == "doctl" {
         return "run `av harden doctl` to reinstall the signed release and its native launcher"
             .into();
+    }
+    if hardener == "scw" {
+        return "run av harden scw to reinstall the signed release".into();
     }
     if hardener == "hcloud" {
         return "run `av harden hcloud` to reinstall the verified vendor release and its native launcher".into();

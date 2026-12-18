@@ -85,6 +85,52 @@ pub(crate) fn run(
     }
 }
 
+pub(crate) fn run_scw(mut args: Vec<OsString>, stderr: &mut dyn Write) -> i32 {
+    use crate::isotopes::hardeners::scw;
+    if unsafe { geteuid() } == 0 || args.first().and_then(|s| s.to_str()) != Some(scw::LAUNCHER) {
+        let _ = writeln!(
+            stderr,
+            "scw requires its installed launcher and an unprivileged user"
+        );
+        return 1;
+    }
+    args.remove(0);
+    if let Err(e) = scw::verify_installation() {
+        let _ = writeln!(stderr, "scw: {e}");
+        return 1;
+    }
+    if args.len() == 1
+        && matches!(
+            args[0].to_str(),
+            Some("version" | "--version" | "help" | "--help" | "-h")
+        )
+    {
+        let error = Command::new(scw::TARGET)
+            .args(args)
+            .env_clear()
+            .envs(scw::environment(None).expect("empty scw environment"))
+            .exec();
+        let _ = writeln!(stderr, "scw: {error}");
+        return 1;
+    }
+    if !scw::routes(&args) {
+        let _ = writeln!(stderr, "unsupported protected scw invocation");
+        return 2;
+    }
+    exec(
+        Options {
+            secret_fds: BTreeMap::new(),
+            replace_existing_env: false,
+            allow_missing_keys: false,
+            keys: vec![scw::KEY.into()],
+            target: scw::TARGET.into(),
+            args,
+            shebang_script: None,
+        },
+        stderr,
+    )
+}
+
 pub(crate) fn run_hcloud(mut args: Vec<OsString>, stderr: &mut dyn Write) -> i32 {
     use crate::isotopes::hardeners::{env_wrapper, hcloud};
     if unsafe { geteuid() } == 0 {
@@ -563,6 +609,27 @@ where
     }
     if target == Path::new(crate::isotopes::hardeners::hcloud::TARGET) {
         crate::isotopes::hardeners::hcloud::verify_installation()?;
+    }
+    use crate::isotopes::hardeners::scw;
+    if target == Path::new(scw::TARGET) {
+        if options.keys != [scw::KEY]
+            || options.allow_missing_keys
+            || options.replace_existing_env
+            || options.shebang_script.is_some()
+            || !options.secret_fds.is_empty()
+            || !scw::routes(&options.args)
+            || std::env::vars_os().any(|(key, _)| key.as_encoded_bytes().starts_with(b"SCW_"))
+        {
+            return Err("scw requires its native route without SCW_* overrides".into());
+        }
+        scw::verify_installation()?;
+        let secrets = approve(&request)?;
+        scw::verify_installation()?;
+        let record = match secrets.get(scw::KEY) {
+            Some(v) => v.clone(),
+            None => load_test_secret_if_present(scw::KEY)?.ok_or("missing SCW_CREDENTIALS")?,
+        };
+        return Ok((target, scw::environment(Some(&record))?));
     }
     let secrets = approve(&request)?;
     if target == Path::new(crate::isotopes::hardeners::hcloud::TARGET) {

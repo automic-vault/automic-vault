@@ -266,6 +266,11 @@ where
                 }
             }
         }
+        Some("__scw") => inject::run_scw(rest, stderr),
+        Some("__install-scw-release") if rest.len() == 1 => privileged_result(
+            hardeners::scw::install_privileged(&PathBuf::from(&rest[0])),
+            stderr,
+        ),
         Some("__hcloud") => inject::run_hcloud(rest, stderr),
         Some("__install-hcloud-release") if rest.len() == 1 => privileged_result(
             hardeners::hcloud::install_privileged(&PathBuf::from(&rest[0])),
@@ -600,6 +605,14 @@ where
                         1
                     }
                 };
+            }
+            if target == "scw" {
+                return finish_hardening(
+                    hardeners::scw::run(&mut stdout, yes),
+                    "scw",
+                    &mut stdout,
+                    stderr,
+                );
             }
             if target == "supabase" || target == "supabase-cli" {
                 let result = hardeners::supabase::run(&mut stdout, yes);

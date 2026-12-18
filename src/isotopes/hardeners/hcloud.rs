@@ -278,7 +278,7 @@ pub(crate) fn verify_binary(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn protected(path: &Path, mode: u32, directory: bool) -> Result<(), String> {
+pub(super) fn protected(path: &Path, mode: u32, directory: bool) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if metadata.uid() != 0
         || metadata.gid() != 0
@@ -305,7 +305,7 @@ pub(crate) fn verify_stub(path: &Path, contents: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_directory(path: &Path) -> Result<(), String> {
+pub(super) fn prepare_directory(path: &Path) -> Result<(), String> {
     for directory in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         match fs::symlink_metadata(directory) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -321,7 +321,7 @@ fn prepare_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_directory(path: &Path) -> Result<(), String> {
+pub(super) fn verify_directory(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
         return Err(format!("unsafe hcloud directory: {}", path.display()));
@@ -329,7 +329,7 @@ fn verify_directory(path: &Path) -> Result<(), String> {
     no_acl(path)
 }
 
-fn no_acl(path: &Path) -> Result<(), String> {
+pub(super) fn no_acl(path: &Path) -> Result<(), String> {
     // Reject ACLs rather than treating mode bits as proof against same-user writes.
     let result = Command::new("/bin/ls")
         .args(["-lde", "--"])

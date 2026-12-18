@@ -18,6 +18,7 @@ public func genericSecretGateRequestClassification(
     gateID: String,
     arguments: [String]
 ) -> SecretGateRequestClassification {
+    if gateID == "scw" { return scwOperation(arguments) }
     if gateID == "cloudsmith-cli" { return cloudsmithRequestClassification(arguments) }
     if gateID == "composer" { return composerRequestClassification(arguments) }
     if gateID == "transifex-cli" { return transifexRequestClassification(arguments) }
@@ -2294,6 +2295,7 @@ private let secretGateCommandPolicies: [String: SecretGateCommandPolicy] = [
     "virustotal-cli": .init("", ""),
     "vultr": .init("", ""),
     "wsk": .init("", ""),
+    "scw": .init("", ""),
     "stripe": .init("", ""),
     "supabase": .init("projects list,functions list,status,inspect", "link,unlink,db push,db reset,functions deploy,secrets set,secrets unset"),
 ]

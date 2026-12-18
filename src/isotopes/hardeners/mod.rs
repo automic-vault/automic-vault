@@ -24,6 +24,7 @@ pub(crate) mod plumber;
 pub(crate) mod podman;
 pub(crate) mod railway;
 pub(crate) mod rclone;
+pub(crate) mod scw;
 pub(crate) mod sqlcmd;
 pub(crate) mod stripe_cli;
 pub(crate) mod sudo;
@@ -353,6 +354,7 @@ const HARDENERS: &[HardenerSpec] = &[
     gated_hardener!(oxide_cli, "oxide-cli", &["oxide"]),
     gated_hardener!(fastly_cli, "fastly-cli", &["fastly"]),
     gated_hardener!(sqlcmd, "sqlcmd", &[]),
+    gated_hardener!(scw, "scw", &[]),
     gated_hardener!(hcloud, "hcloud", &[]),
     gated_hardener!(homebrew, "brew", &["homebrew"]),
     gated_hardener!(gh_cli, "gh", &["gh-cli"]),
@@ -419,6 +421,7 @@ pub(crate) fn secret_gates() -> Vec<SecretGateDescriptor> {
         uv_cli::secret_gate(),
         doctl::secret_gate(),
         hcloud::secret_gate(),
+        scw::secret_gate(),
         docker::secret_gate(),
         goat::secret_gate(),
         ordercli::secret_gate(),
