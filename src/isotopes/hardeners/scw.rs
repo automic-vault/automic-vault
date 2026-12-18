@@ -380,6 +380,10 @@ fn parse(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
     let mut clean = String::new();
     for line in text.split_inclusive('\n') {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            // The pinned SDK writes this example even without named profiles.
+            if line.trim_end() == "#     secret_key: 11111111-1111-1111-1111-111111111111" {
+                continue;
+            }
             if line.contains("secret_key") {
                 return Err("Remove commented scw secret_key entries before hardening".into());
             }
@@ -552,6 +556,13 @@ mod tests {
     fn reject_commented_secret_keys() {
         assert!(parse(&format!("{CONFIG}  # secret_key: hidden")).is_err());
         assert!(parse(&format!("{CONFIG}# normal comment")).is_ok());
+        let example = format!(
+            "{CONFIG}# profiles:\n#   myProfile:\n#     secret_key: 11111111-1111-1111-1111-111111111111\n"
+        );
+        let (fields, clean) = parse(&example).unwrap();
+        assert_eq!(fields, parse(CONFIG).unwrap().0);
+        assert!(!clean.contains("secret_key"));
+        assert!(parse(&example.replace("#     secret_key: 1", "#     secret_key: 2")).is_err());
     }
 
     #[test]
