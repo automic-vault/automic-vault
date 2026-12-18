@@ -16,6 +16,7 @@ pub(crate) mod homebrew;
 pub(crate) mod isotope;
 pub(crate) mod kubectl;
 mod migrations;
+mod native_paths;
 pub(crate) mod openhue_cli;
 pub(crate) mod ordercli;
 pub(crate) mod oxide_cli;

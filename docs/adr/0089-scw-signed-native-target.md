@@ -47,3 +47,47 @@ The Target receives credentials in memory and its process environment.
 This boundary covers the installed launcher. It cannot constrain a separate
 upstream CLI or recover previously exposed credentials. Review new command
 paths and options against the pinned upstream before widening the catalog.
+
+## Verification before distribution
+
+The reviewed local signed binary has SHA-256
+`4cd2ddece93a24599510325ad4586755688a2129793b836a885e72116fb2ea47`.
+Keep the upstream license with it. The repack uses the following signing
+options on a copy of the verified input.
+
+```sh
+codesign --force --sign 'Developer ID Application: Max Howell (ZU76A67LGU)' \
+  --identifier scw --options runtime --timestamp scw
+codesign --verify --strict scw
+AV_SCW_BINARY_FIXTURE="$PWD/scw" swift test --package-path src/menu-helper --filter scw
+```
+
+Use a disposable Apple Silicon Tart guest with its network adapter connected
+only to a frame sink. Share the fixtures read-only, and run these checks
+entirely in the guest. Use the debug CLI in its compiled Cargo profile path
+for the test store and a protected /usr/local/bin/av for the launcher.
+
+- Pin stephrobert/feint v0.16.0 at `965e4e5f9c080a57b9121e567349acaea4ef812e`.
+  Verify feint-darwin-arm64 SHA-256
+  `935dd3e3e2ddfbfdb622b3590a14d74d7d1ee295f8c2286784d0b60882b569a0`.
+  Run `feint serve --vm off --addr 127.0.0.1:48519`.
+- Inside the offline guest only, resolve api.scaleway.com to loopback.
+  Terminate TLS on 127.0.0.1 with a guest-only test certificate, require
+  the dummy X-Auth-Token, and forward only to Feint using its loopback Host.
+  No production endpoint override is needed in AV.
+- Seed a mock instance using the pinned upstream CLI and Feint's dummy
+  credentials. Set AUTOMIC_VAULT_TEST_KEYCHAIN_DIR to an empty private
+  directory. Run `av harden scw --yes` with AV_SCW_SIGNED_BINARY and the
+  matching flat config. Verify redaction, a 0600 config and `av doctor scw`.
+  List, get and delete through /usr/local/bin/scw. Check the running-server
+  conflict, power off in Feint and verify successful deletion.
+- Restore plaintext in the test config and remove the test record. Require
+  failure and no API requests. Repeat with a malformed record, explicit
+  credentials, config and endpoint overrides. Plant a fake scw-instance on
+  PATH and check it never runs. Remove the test store override and confirm
+  unavailable Approval service fails without deleting the source.
+- Reject a raw upstream binary, an unmanaged launcher collision and a
+  writable installed Target. Destroy the guest and its trust store afterward.
+
+The fixture does not exercise live Approval or provider IAM. Validate those
+with an authorized test account before distributing a signed release.

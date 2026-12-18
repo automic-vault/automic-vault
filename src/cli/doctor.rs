@@ -1563,7 +1563,7 @@ mod tests {
     #[test]
     fn native_releases_skip_absent_tools_but_report_installation_remnants() {
         let _guard = crate::global_test_env_lock().lock().unwrap();
-        for name in ["hcloud", "doctl"] {
+        for name in ["hcloud", "doctl", "scw"] {
             let dir = temp_dir(name);
             let root = dir.join("opt/av").join(name);
             let target = root.join("current").join(name);

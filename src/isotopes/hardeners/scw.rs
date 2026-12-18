@@ -1,4 +1,4 @@
-use super::hcloud::{no_acl, prepare_directory, protected, verify_directory, verify_stub};
+use super::native_paths::{no_acl, prepare_directory, protected, verify_directory, verify_stub};
 use super::{
     HardenerDetection, HardenerDiagnostic, RequiredExecutable, RequiredIdentity,
     SecretGateDescriptor, SecretGateRoute, StubRequirements, isotope,
@@ -8,10 +8,9 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use zeroize::Zeroizing;
-
 use std::path::Path;
 use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
 
 pub(crate) const VERSION: &str = "2.69.0-av.1";
 pub(crate) const ROOT: &str = "/opt/av/scw";
@@ -44,7 +43,11 @@ pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
     }
     let config = read_config()?;
     let installed = verify_installation().is_ok();
-    if config.is_none() && !installed {
+    if config.is_none()
+        && !installed
+        && !Path::new(TARGET).exists()
+        && !Path::new(LAUNCHER).exists()
+    {
         return Err("No default scw secret_key found. No changes made.".into());
     }
     if !installed {
@@ -235,7 +238,10 @@ pub(crate) fn detect() -> HardenerDetection {
         Some(LAUNCHER.into()),
         TARGET.into(),
     );
-    detection.applicable |= Path::new(LAUNCHER).exists();
+    if verification.is_err() {
+        detection.commands[0].stub_valid =
+            verify_stub(Path::new(LAUNCHER), STUB).is_ok() && no_acl(Path::new(LAUNCHER)).is_ok();
+    }
     detection.commands[0].injected_keys = vec![KEY.into()];
     detection.commands[0].required_paths = vec![RequiredExecutable {
         name: "Automic Vault CLI",
@@ -356,10 +362,10 @@ fn parse(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
     {
         return Err(INVALID.into());
     }
-    if let (Some(zone), Some(region)) = (fields.get("default_zone"), fields.get("default_region")) {
-        if !zone.starts_with(region) {
-            return Err(INVALID.into());
-        }
+    if let (Some(zone), Some(region)) = (fields.get("default_zone"), fields.get("default_region"))
+        && !zone.starts_with(region)
+    {
+        return Err(INVALID.into());
     }
     Ok((fields, clean))
 }

@@ -111,6 +111,11 @@ approval service and client verify the pinned installation before Secret
 release and execution. This is pre-execution artifact verification; it is not
 a live provider handshake. See [ADR 0060](adr/0060-doctl-signed-native-target.md).
 
+The scw Hardener installs a pinned, signed repack of the official Scaleway CLI.
+The native launcher uses a fixed environment for reviewed instance server
+commands. It imports a single flat credential record and rejects profile,
+plugin and endpoint overrides. See [ADR 0089](adr/0089-scw-signed-native-target.md).
+
 The hcloud Hardener preserves Hetzner's pinned signed native executable in a
 protected versioned installation. Its native AV launcher routes reviewed
 commands and injects directly into that Target. The approval service and client

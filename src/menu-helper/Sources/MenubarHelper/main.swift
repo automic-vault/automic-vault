@@ -5333,8 +5333,9 @@ private final class ApprovalServer: @unchecked Sendable {
             reply(peer, to: message, ok: false, error: "AWS Secret Gate is unavailable")
             return
         }
-        if preparedRequest.target == scwSignedTarget,
-           configuredGate?.id != "scw" || !scwInstalledReleaseValid() || scwOperation(preparedRequest.args) == .unknown {
+        if preparedRequest.target == scwSignedTarget || configuredGate?.id == "scw",
+           preparedRequest.target != scwSignedTarget || configuredGate?.id != "scw"
+            || !scwInstalledReleaseValid() || scwOperation(preparedRequest.args) == .unknown {
             reply(peer, to: message, ok: false, error: "Invalid scw installation or operation")
             return
         }
