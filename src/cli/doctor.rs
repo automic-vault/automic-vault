@@ -444,7 +444,7 @@ fn aggregate(
             {
                 return false;
             }
-            if matches!(hardener.name, "hcloud" | "doctl") {
+            if matches!(hardener.name, "hcloud" | "doctl" | "scw") {
                 return hardener
                     .detection
                     .commands
@@ -945,6 +945,9 @@ fn manual_stub_repair(hardener: &str, command: &HardenerCommand, stub: &str) -> 
     if hardener == "doctl" {
         return "run `av harden doctl` to reinstall the signed release and its native launcher"
             .into();
+    }
+    if hardener == "scw" {
+        return "run av harden scw to reinstall the signed release".into();
     }
     if hardener == "hcloud" {
         return "run `av harden hcloud` to reinstall the verified vendor release and its native launcher".into();
@@ -1560,7 +1563,7 @@ mod tests {
     #[test]
     fn native_releases_skip_absent_tools_but_report_installation_remnants() {
         let _guard = crate::global_test_env_lock().lock().unwrap();
-        for name in ["hcloud", "doctl"] {
+        for name in ["hcloud", "doctl", "scw"] {
             let dir = temp_dir(name);
             let root = dir.join("opt/av").join(name);
             let target = root.join("current").join(name);

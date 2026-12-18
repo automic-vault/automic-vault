@@ -685,7 +685,7 @@ fn fetch(url: &str, timeout: u32) -> Result<String, String> {
         .map_err(|err| format!("failed to read {url}: {err}"))
 }
 
-fn download(url: &str, destination: &Path, limit: u64) -> Result<(), String> {
+pub(super) fn download(url: &str, destination: &Path, limit: u64) -> Result<(), String> {
     let mut body = get(url, 120)?.into_reader().take(limit + 1);
     let mut output = OpenOptions::new()
         .write(true)

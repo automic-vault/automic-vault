@@ -5333,6 +5333,12 @@ private final class ApprovalServer: @unchecked Sendable {
             reply(peer, to: message, ok: false, error: "AWS Secret Gate is unavailable")
             return
         }
+        if preparedRequest.target == scwSignedTarget || configuredGate?.id == "scw",
+           preparedRequest.target != scwSignedTarget || configuredGate?.id != "scw"
+            || !scwInstalledReleaseValid() || scwOperation(preparedRequest.args) == .unknown {
+            reply(peer, to: message, ok: false, error: "Invalid scw installation or operation")
+            return
+        }
         if configuredGate?.id == "hcloud", !hcloudInstalledReleaseValid() {
             reply(peer, to: message, ok: false, error: "hcloud installation changed; run av harden hcloud")
             return
@@ -9776,6 +9782,13 @@ private final class ApprovalServer: @unchecked Sendable {
         } == true
     }
 
+    private func validateScwTarget(_ request: ApprovalRequest) throws {
+        guard request.target == scwSignedTarget else { return }
+        guard scwInstalledReleaseValid(), scwOperation(request.args) != .unknown else {
+            throw AppError("scw Target or operation changed before Secret Application")
+        }
+    }
+
     private func validateHcloudTarget(_ request: ApprovalRequest) throws {
         guard request.target == hcloudOfficialTarget else { return }
         guard hcloudInstalledReleaseValid() else {
@@ -9795,6 +9808,7 @@ private final class ApprovalServer: @unchecked Sendable {
         awsRegistration: AWSRegistrationCandidate?
     ) throws -> AuthorizationFulfillmentTransaction<ApprovedFulfillmentMaterial> {
         try validateDoctlTarget(request)
+        try validateScwTarget(request)
         try validateHcloudTarget(request)
         let credentialParent: CredentialHelperParent?
         if ["docker-get", "goat-get", "ordercli-get", "openhue-get", "plumber-get", "uaa-get", "railway-get", "oxide-get", "fastly-get", "sqlcmd-get", "terraform-get", "aliyun-get", "wakatime-get", "rclone-get", "kubectl-get", "uv-get"]
@@ -10088,6 +10102,7 @@ private final class ApprovalServer: @unchecked Sendable {
             release: { material in
                 try validateCancellation()
                 try validateDoctlTarget(request)
+                try validateScwTarget(request)
                 try validateHcloudTarget(request)
                 try validateDenial()
                 try releaseAfterSSHAuthorizationCheck(

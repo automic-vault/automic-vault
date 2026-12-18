@@ -14,6 +14,7 @@ import Testing
         "civo": ["instance", "list"],
         "cloudsmith-cli": ["list", "packages"],
         "composer": ["audit"],
+        "scw": ["instance", "server", "list"],
         "doctl": ["account", "get"],
         "flyctl": ["apps", "list"],
         "glab": ["repo", "view"],
@@ -49,7 +50,7 @@ import Testing
         "supabase": ["projects", "list"],
     ]
 
-    #expect(commands.count == 44)
+    #expect(commands.count == 45)
     #expect(Set(commands.keys) == genericSecretGatePolicyIDs)
     for (gateID, arguments) in commands {
         #expect(

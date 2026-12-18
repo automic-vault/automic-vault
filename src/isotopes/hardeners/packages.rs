@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{aws_release, doctl, hcloud, isotope, terraform, terraform_release, uv_cli};
+use super::{aws_release, doctl, hcloud, isotope, scw, terraform, terraform_release, uv_cli};
 
 #[derive(Serialize)]
 pub(crate) struct PackageStatus {
@@ -102,6 +102,7 @@ pub(crate) fn statuses() -> Vec<PackageStatus> {
             crate::uv::VERSION,
             uv_cli::verify_installation as fn() -> Result<(), String>,
         ),
+        ("scw", scw::TARGET, scw::VERSION, scw::verify_installation),
         (
             "hcloud",
             hcloud::TARGET,

@@ -1,10 +1,11 @@
+use super::native_paths::{no_acl, prepare_directory, protected, verify_directory, verify_stub};
 use super::{
     HardenerDetection, HardenerDiagnostic, RequiredExecutable, RequiredIdentity,
     SecretGateDescriptor, SecretGateRoute, StubRequirements, isotope,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -275,81 +276,6 @@ pub(crate) fn verify_binary(path: &Path) -> Result<(), String> {
         return Err("official hcloud Developer ID signature is invalid".into());
     }
     // The pinned digest also binds the reviewed Hardened Runtime flags and empty entitlements.
-    Ok(())
-}
-
-fn protected(path: &Path, mode: u32, directory: bool) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if metadata.uid() != 0
-        || metadata.gid() != 0
-        || metadata.mode() & 0o7777 != mode
-        || if directory {
-            !metadata.is_dir()
-        } else {
-            !metadata.is_file() || metadata.nlink() != 1
-        }
-    {
-        return Err(format!(
-            "unsafe hcloud installation entry: {}",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn verify_stub(path: &Path, contents: &str) -> Result<(), String> {
-    protected(path, 0o755, false)?;
-    if fs::read(path).ok().as_deref() != Some(contents.as_bytes()) {
-        return Err("hcloud launcher contents changed".into());
-    }
-    Ok(())
-}
-
-fn prepare_directory(path: &Path) -> Result<(), String> {
-    for directory in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        match fs::symlink_metadata(directory) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(directory).map_err(|e| e.to_string())?;
-                fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
-                    .map_err(|e| e.to_string())?;
-            }
-            Err(error) => return Err(error.to_string()),
-            Ok(_) => {}
-        }
-        verify_directory(directory)?;
-    }
-    Ok(())
-}
-
-fn verify_directory(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-        return Err(format!("unsafe hcloud directory: {}", path.display()));
-    }
-    no_acl(path)
-}
-
-fn no_acl(path: &Path) -> Result<(), String> {
-    // Reject ACLs rather than treating mode bits as proof against same-user writes.
-    let result = Command::new("/bin/ls")
-        .args(["-lde", "--"])
-        .arg(path)
-        .env_clear()
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !result.status.success()
-        || result
-            .stdout
-            .split(|b| *b == b'\n')
-            .filter(|line| !line.is_empty())
-            .count()
-            != 1
-    {
-        return Err(format!(
-            "ACLs are not supported on hcloud installation paths: {}",
-            path.display()
-        ));
-    }
     Ok(())
 }
 
