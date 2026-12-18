@@ -3,12 +3,12 @@ import Darwin
 import Foundation
 import Security
 
-public let scwSignedTarget = "/opt/av/scw/2.69.0-av.1/scw"
+public let scwSignedTarget = "/opt/av/scw/2.69.0/scw"
 public let scwLauncher = "/usr/local/bin/scw"
 public let scwLauncherStub = "#!/usr/local/bin/av __scw\n"
 
 private let scwReleaseDigests: Set<String> = [
-    "4cd2ddece93a24599510325ad4586755688a2129793b836a885e72116fb2ea47",
+    "e7edbc76a0c41c334b0978d10e2fcb73dca19eab7d9afb75d6b8cdc9cd5afbfd",
 ]
 
 public func scwReleaseBinaryValid(path: String) -> Bool {
@@ -30,7 +30,7 @@ public func scwReleaseBinaryValid(path: String) -> Bool {
 }
 
 public func scwInstalledReleaseValid() -> Bool {
-    let directories = ["/", "/opt", "/opt/av", "/opt/av/scw", "/opt/av/scw/2.69.0-av.1", "/usr", "/usr/local", "/usr/local/bin"]
+    let directories = ["/", "/opt", "/opt/av", "/opt/av/scw", "/opt/av/scw/2.69.0", "/usr", "/usr/local", "/usr/local/bin"]
     guard directories.allSatisfy({ doctlProtectedEntry($0, directory: true) }),
           doctlProtectedEntry(scwSignedTarget, directory: false),
           doctlProtectedEntry(scwLauncher, directory: false),

@@ -12,14 +12,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
-pub(crate) const VERSION: &str = "2.69.0-av.1";
+pub(crate) const VERSION: &str = "2.69.0";
 pub(crate) const ROOT: &str = "/opt/av/scw";
-pub(crate) const TARGET: &str = "/opt/av/scw/2.69.0-av.1/scw";
+pub(crate) const TARGET: &str = "/opt/av/scw/2.69.0/scw";
 pub(crate) const LAUNCHER: &str = "/usr/local/bin/scw";
 pub(crate) const STUB: &str = "#!/usr/local/bin/av __scw\n";
 
 pub(crate) const KEY: &str = "SCW_CREDENTIALS";
-const HASH: &str = "4cd2ddece93a24599510325ad4586755688a2129793b836a885e72116fb2ea47";
+const HASH: &str = "e7edbc76a0c41c334b0978d10e2fcb73dca19eab7d9afb75d6b8cdc9cd5afbfd";
+const ARCHIVE_HASH: &str = "a3fe109243cdf6ab8a83621b280e11936dab178de12bea40e66d5d3b2b2e4a8f";
+const MAX_ARCHIVE: u64 = 32 * 1024 * 1024;
 const MAX_BINARY: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
@@ -51,10 +53,14 @@ pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
         return Err("No default scw secret_key found. No changes made.".into());
     }
     if !installed {
-        let binary = std::env::var_os("AV_SCW_SIGNED_BINARY")
-            .map(std::path::PathBuf::from)
-            .ok_or("Set AV_SCW_SIGNED_BINARY to the signed scw repack")?;
-        verify_binary(&binary)?;
+        let staging = isotope::TemporaryDirectory::new("scw-release")?;
+        let archive = staging.path.join("cli.tgz");
+        let url = format!(
+            "https://github.com/automic-vault/scaleway-cli/releases/download/v{VERSION}/cli-{VERSION}.tgz"
+        );
+        isotope::download(&url, &archive, MAX_ARCHIVE)?;
+        let binary = staging.path.join("scw");
+        unpack(&archive, &binary)?;
         let status = Command::new("/usr/bin/sudo")
             .args(["--", "/usr/local/bin/av", "__install-scw-release"])
             .arg(&binary)
@@ -83,6 +89,41 @@ pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
     .ok();
     super::write_secret_gate_notice(stdout, "scw");
     Ok(())
+}
+
+// Only the unprivileged client processes archives. Stream one member to a
+// new file, then validate the executable both here and after root copies it.
+fn unpack(archive: &Path, binary: &Path) -> Result<(), String> {
+    if isotope::sha256_file(archive)? != ARCHIVE_HASH {
+        return Err("downloaded scw archive checksum mismatch".into());
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(binary)
+        .map_err(|e| e.to_string())?;
+    let mut child = Command::new("/usr/bin/tar")
+        .env_clear()
+        .args(["-xzOf", "-", "bin/scw"])
+        .stdin(fs::File::open(archive).map_err(|e| e.to_string())?)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let copied = std::io::copy(
+        &mut child.stdout.take().unwrap().take(MAX_BINARY + 1),
+        &mut file,
+    );
+    if !matches!(copied, Ok(1..=MAX_BINARY)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("failed to extract a bounded scw executable".into());
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("scw extraction failed".into());
+    }
+    drop(file);
+    verify_binary(binary)
 }
 
 pub(crate) fn install_privileged(binary: &Path) -> Result<(), String> {
@@ -488,6 +529,24 @@ mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
     const CONFIG: &str = "access_key: SCWXXXXXXXXXXXXXXXXX\nsecret_key: 11111111-1111-1111-1111-111111111111\ndefault_organization_id: 99999999-9999-4999-8999-999999999999\ndefault_zone: fr-par-1\ndefault_region: fr-par\nsend_telemetry: true\n";
+
+    #[test]
+    fn corrupt_archive_is_rejected_before_extraction() {
+        let stage = isotope::TemporaryDirectory::new("scw-corrupt").unwrap();
+        let input = stage.path.join("cli.tgz");
+        let output = stage.path.join("scw");
+        fs::write(&input, b"corrupt").unwrap();
+        assert!(unpack(&input, &output).unwrap_err().contains("checksum"));
+        assert!(!output.exists());
+    }
+
+    #[test]
+    #[ignore = "requires the exact published scw archive"]
+    fn published_archive_verifies() {
+        let stage = isotope::TemporaryDirectory::new("scw-fixture").unwrap();
+        let archive = std::env::var_os("AV_SCW_ARCHIVE_FIXTURE").unwrap();
+        unpack(Path::new(&archive), &stage.path.join("scw")).unwrap();
+    }
 
     #[test]
     fn closed_command_catalog() {
