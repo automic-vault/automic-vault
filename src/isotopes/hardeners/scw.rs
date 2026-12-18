@@ -24,7 +24,15 @@ const ARCHIVE_HASH: &str = "a3fe109243cdf6ab8a83621b280e11936dab178de12bea40e66d
 const MAX_ARCHIVE: u64 = 32 * 1024 * 1024;
 const MAX_BINARY: u64 = 64 * 1024 * 1024;
 
+fn require_supported_arch(arch: &str) -> Result<(), String> {
+    if arch != "aarch64" {
+        return Err("The signed scw release requires Apple Silicon".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
+    require_supported_arch(std::env::consts::ARCH)?;
     super::PrivilegeMode::Mixed.require_user("scw", false)?;
     super::env_wrapper::validate_privileged_av(Path::new("/usr/local/bin/av"))?;
     writeln!(
@@ -45,13 +53,6 @@ pub(crate) fn run(stdout: &mut dyn Write, yes: bool) -> Result<(), String> {
     }
     let config = read_config()?;
     let installed = verify_installation().is_ok();
-    if config.is_none()
-        && !installed
-        && !Path::new(TARGET).exists()
-        && !Path::new(LAUNCHER).exists()
-    {
-        return Err("No default scw secret_key found. No changes made.".into());
-    }
     if !installed {
         let staging = isotope::TemporaryDirectory::new("scw-release")?;
         let archive = staging.path.join("cli.tgz");
@@ -127,6 +128,7 @@ fn unpack(archive: &Path, binary: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn install_privileged(binary: &Path) -> Result<(), String> {
+    require_supported_arch(std::env::consts::ARCH)?;
     if unsafe { libc::geteuid() } != 0 {
         return Err("scw installation requires root".into());
     }
@@ -378,6 +380,9 @@ fn parse(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
     let mut clean = String::new();
     for line in text.split_inclusive('\n') {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            if line.contains("secret_key") {
+                return Err("Remove commented scw secret_key entries before hardening".into());
+            }
             clean.push_str(line);
             continue;
         }
@@ -536,6 +541,18 @@ mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
     const CONFIG: &str = "access_key: SCWXXXXXXXXXXXXXXXXX\nsecret_key: 11111111-1111-1111-1111-111111111111\ndefault_organization_id: 99999999-9999-4999-8999-999999999999\ndefault_zone: fr-par-1\ndefault_region: fr-par\nsend_telemetry: true\n";
+
+    #[test]
+    fn only_install_on_apple_silicon() {
+        assert!(require_supported_arch("aarch64").is_ok());
+        assert!(require_supported_arch("x86_64").is_err());
+    }
+
+    #[test]
+    fn reject_commented_secret_keys() {
+        assert!(parse(&format!("{CONFIG}  # secret_key: hidden")).is_err());
+        assert!(parse(&format!("{CONFIG}# normal comment")).is_ok());
+    }
 
     #[test]
     fn corrupt_archive_is_rejected_before_extraction() {
