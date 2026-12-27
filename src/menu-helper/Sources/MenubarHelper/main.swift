@@ -5093,6 +5093,11 @@ private final class ApprovalServer: @unchecked Sendable {
             parsedRequest = try sshAgentRequest(from: message, request: parsedRequest,
                                               helperIdentity: identity, helperPath: callerPath)
         } catch {
+            // `av ssh-agent` can only answer with a bare protocol failure, so keep the
+            // reason here. SSH check errors are fixed strings with no request data.
+            if parsedRequest.tool == "ssh-agent" {
+                sshAgentLogger.notice("refused: \(error.localizedDescription, privacy: .public)")
+            }
             reply(peer, to: message, ok: false, error: error.localizedDescription)
             return
         }
@@ -5297,6 +5302,10 @@ private final class ApprovalServer: @unchecked Sendable {
             }
             preparedRequest = approvalRequestWithCredentialContext(uvRequest.selecting(selected))
         } catch {
+            // Fixed label: these errors can name the SSH key's Secret.
+            if parsedRequest.sshPeer != nil {
+                sshAgentLogger.notice("refused: SSH credential unavailable")
+            }
             reply(peer, to: message, ok: false, error: error.localizedDescription)
             return
         }
@@ -12427,6 +12436,8 @@ private extension UnicodeScalar {
         (48...57).contains(value)
     }
 }
+
+private let sshAgentLogger = Logger(subsystem: "com.automicvault", category: "ssh-agent")
 
 private struct AppError: LocalizedError {
     let errorDescription: String?
