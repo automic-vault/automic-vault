@@ -35,6 +35,13 @@ if [[ ! -x "$menubar" ]]; then
   exit 1
 fi
 
+bundle_id=$(plutil -extract CFBundleIdentifier raw "$package/Info.plist")
+agent_bundle_id=$(plutil -extract AssociatedBundleIdentifiers raw "$package/LaunchAgent.plist")
+if [[ "$agent_bundle_id" != "$bundle_id" ]]; then
+  echo "error: Login Items must associate the launch agent with $bundle_id" >&2
+  exit 1
+fi
+
 python3 "$repo/scripts/test-cli-install-refresh.py"
 python3 "$repo/scripts/test-cli-installer.py"
 python3 "$repo/scripts/test-overview-hover.py"

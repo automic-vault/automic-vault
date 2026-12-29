@@ -4,6 +4,8 @@
 <dict>
   <key>Label</key>
   <string>com.automicvault.menubar-helper</string>
+  <key>AssociatedBundleIdentifiers</key>
+  <string>com.automicvault</string>
   <key>ProgramArguments</key>
   <array>
     <string>@AUTOMIC_VAULT_EXECUTABLE@</string>
