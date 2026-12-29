@@ -2524,7 +2524,7 @@ private final class SSHAgentPeer: Sendable {
         self.helperIdentity = helperIdentity
     }
 
-    func validate() throws {
+    func validate() throws(SSHAgentRefusal) {
         var current = AVProcessIdentity()
         var helper = AVProcessIdentity()
         guard av_process_identity(helperIdentity.pid, &helper), sameProcessIdentity(helperIdentity, helper),
@@ -2536,7 +2536,7 @@ private final class SSHAgentPeer: Sendable {
               processArgumentVector(current.pid) == arguments, sshAgentPeerCWD(current.pid) == cwd,
               loadSSHAgentConfiguration() == configuration, configuration.enabled,
               launcherBundleIntegrityError(for: current) == nil
-        else { throw AppError("SSH agent connection or configuration changed") }
+        else { throw .connectionChanged }
         guard let live = sshAgentAncestry(for: current),
               ancestors.count == live.ancestors.count,
               zip(ancestors, live.ancestors).allSatisfy({ sameProcessIdentity($0, $1) }),
@@ -2544,7 +2544,7 @@ private final class SSHAgentPeer: Sendable {
             live.launchers.contains { $0.designatedRequirement == expected.designatedRequirement
                 && $0.runtimeProtection == expected.runtimeProtection
                 && $0.verifiedHelper == expected.verifiedHelper }
-        }) else { throw AppError("SSH Verified Launcher changed before signing") }
+        }) else { throw .launcherChanged }
     }
 }
 
@@ -5093,10 +5093,8 @@ private final class ApprovalServer: @unchecked Sendable {
             parsedRequest = try sshAgentRequest(from: message, request: parsedRequest,
                                               helperIdentity: identity, helperPath: callerPath)
         } catch {
-            // `av ssh-agent` can only answer with a bare protocol failure, so keep the
-            // reason here. SSH check errors are fixed strings with no request data.
             if parsedRequest.tool == "ssh-agent" {
-                sshAgentLogger.notice("refused: \(error.localizedDescription, privacy: .public)")
+                error.log()
             }
             reply(peer, to: message, ok: false, error: error.localizedDescription)
             return
@@ -5304,7 +5302,7 @@ private final class ApprovalServer: @unchecked Sendable {
         } catch {
             // Fixed label: these errors can name the SSH key's Secret.
             if parsedRequest.sshPeer != nil {
-                sshAgentLogger.notice("refused: SSH credential unavailable")
+                SSHAgentRefusal.credentialUnavailable.log()
             }
             reply(peer, to: message, ok: false, error: error.localizedDescription)
             return
@@ -8562,9 +8560,9 @@ private final class ApprovalServer: @unchecked Sendable {
     private func sshAgentRequest(
         from message: xpc_object_t, request: ApprovalRequest,
         helperIdentity: AVProcessIdentity, helperPath: String
-    ) throws -> ApprovalRequest {
+    ) throws(SSHAgentRefusal) -> ApprovalRequest {
         guard request.op == "ssh-sign" else {
-            guard request.tool != "ssh-agent" else { throw AppError("SSH requires the agent protocol") }
+            guard request.tool != "ssh-agent" else { throw .wrongProtocol }
             return request
         }
         guard request.tool == "ssh-agent", request.target == helperPath,
@@ -8576,24 +8574,24 @@ private final class ApprovalServer: @unchecked Sendable {
               signing.mainExecutable == helperPath, signing.runtimeProtection == .hardened,
               signing.identifier == "com.automicvault.av",
               xpc_dictionary_get_value(message, "ssh_socket") != nil
-        else { throw AppError("Invalid SSH agent signing request") }
+        else { throw .invalidRequest }
         let fd = xpc_dictionary_dup_fd(message, "ssh_socket")
-        guard fd >= 0 else { throw AppError("SSH socket evidence is unavailable") }
+        guard fd >= 0 else { throw .missingSocket }
         let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var origin = AVProcessIdentity()
         guard av_socket_peer_identity(fd, &origin), origin.euid == helperIdentity.euid,
               origin.audit_session_id == helperIdentity.audit_session_id,
               launcherBundleIntegrityError(for: origin) == nil,
               let arguments = processArgumentVector(origin.pid), !arguments.isEmpty
-        else { throw AppError("SSH socket peer cannot be verified") }
+        else { throw .unverifiedPeer }
         let config = loadSSHAgentConfiguration()
         guard let credential = config.credential(publicKeyDigest: String(request.args[1].dropFirst("public-key-sha256=".count)))
-        else { throw AppError("SSH Agent is disabled or the requested key does not match") }
+        else { throw .keyUnavailable }
         guard let ancestry = sshAgentAncestry(for: origin) else {
-            throw AppError("SSH authentication requires a live Verified Launcher ancestor with verifiable original process ancestry")
+            throw .missingLauncher
         }
         guard let cwd = sshAgentPeerCWD(origin.pid) else {
-            throw AppError("SSH peer working directory is unavailable")
+            throw .missingWorkingDirectory
         }
         let originPeer = SSHAgentPeer(socket: socket, identity: origin, configuration: config,
                                      launchers: ancestry.launchers, ancestors: ancestry.ancestors,
@@ -12437,7 +12435,27 @@ private extension UnicodeScalar {
     }
 }
 
-private let sshAgentLogger = Logger(subsystem: "com.automicvault", category: "ssh-agent")
+// Public log entries must never include request data or underlying credential errors.
+private enum SSHAgentRefusal: String, LocalizedError {
+    case wrongProtocol = "SSH requires the agent protocol"
+    case invalidRequest = "Invalid SSH agent signing request"
+    case missingSocket = "SSH socket evidence is unavailable"
+    case unverifiedPeer = "SSH socket peer cannot be verified"
+    case keyUnavailable = "SSH Agent is disabled or the requested key does not match"
+    case missingLauncher = "SSH authentication requires a live Verified Launcher ancestor with verifiable original process ancestry"
+    case missingWorkingDirectory = "SSH peer working directory is unavailable"
+    case connectionChanged = "SSH agent connection or configuration changed"
+    case launcherChanged = "SSH Verified Launcher changed before signing"
+    case credentialUnavailable = "SSH credential unavailable"
+
+    var errorDescription: String? { rawValue }
+
+    private static let logger = Logger(subsystem: "com.automicvault", category: "ssh-agent")
+
+    func log() {
+        Self.logger.notice("refused: \(self.rawValue, privacy: .public)")
+    }
+}
 
 private struct AppError: LocalizedError {
     let errorDescription: String?
@@ -16797,6 +16815,15 @@ private func runApprovalSelfCheck() -> Int32 {
             cwd: "/tmp", helperIdentity: selfIdentity
         )
     )
+    // The invalid socket must yield a fixed diagnostic even with caller-supplied arguments.
+    guard let sshPeer = sshRequest.sshPeer else { return 1 }
+    do {
+        try sshPeer.validate()
+        return 1
+    } catch {
+        guard error == .connectionChanged,
+              error.localizedDescription == "SSH agent connection or configuration changed" else { return 1 }
+    }
     var scriptAncestor = selfIdentity
     scriptAncestor.pid &+= 1
     scriptAncestor.start_usec &+= 1
