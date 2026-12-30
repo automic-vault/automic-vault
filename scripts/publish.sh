@@ -3,8 +3,8 @@
 # policies:
 #   gh: write
 #   aws: write
-#   gpg-signing: local-write
-#   git-ssh: write
+#   gpg: sign
+#   git-ssh: push
 # ---
 # shellcheck shell=bash disable=SC1008,SC2096
 set -euo pipefail
