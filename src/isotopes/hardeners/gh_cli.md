@@ -19,6 +19,15 @@ at `/usr/local/bin/gh`. The Isotope:
 [patched version]: https://github.com/automic-vault/gh-cli
 [tap]: https://github.com/automic-vault/homebrew-isotopes
 
+## Extension management
+
+The gate treats `gh extension list` and `gh alias list` as Read Only. Installing
+a remote extension such as `gh extension install github/gh-actions-lock --pin v0.5.1`
+or upgrading a named extension requires Write Access or Approval, subject to
+Denial Thresholds. Both can install executable code that other Launchers may run.
+Extension execution and user-defined aliases remain Unknown.
+See [ADR 0091](../../../docs/adr/0091-gh-extension-management.md).
+
 ## Credential Migration
 
 Use `av harden gh` to install the Isotope and migrate existing `gh` credentials

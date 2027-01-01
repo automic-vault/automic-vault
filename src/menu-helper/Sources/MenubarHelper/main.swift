@@ -11538,7 +11538,10 @@ private func ghRequestIsReadOnly(_ args: [String]) -> Bool {
     if command == "api" {
         return ghApiRequestClassification(Array(words.dropFirst())) == .readOnly
     }
-    if ["alias", "extension", "config", "skill"].contains(command) { return false }
+    if command == "alias" || ghExtensionGroups.contains(command) {
+        return args.count == 2 && ghSubcommandIsList(args[1])
+    }
+    if ["config", "skill"].contains(command) { return false }
     if ["status", "browse"].contains(command) { return true }
     guard words.count >= 2 else { return false }
     let subcommand = words[1]
@@ -11572,10 +11575,44 @@ private func ghRequestIsReadOnly(_ args: [String]) -> Bool {
     }
 }
 
+// Built-in spellings in gh-cli 0960394a. Match original argv because gh can
+// expand user-defined aliases without changing the keyring request (ADR 0091).
+private let ghExtensionGroups: Set<String> = ["extension", "extensions", "ext"]
+
+private func ghExtensionSystemWrite(_ args: [String]) -> Bool {
+    guard (3...5).contains(args.count), ghExtensionGroups.contains(args[0]) else { return false }
+
+    if args[1] == "upgrade" {
+        // gh strips the gh- prefix. An empty selector means upgrade all.
+        let name = args[2].hasPrefix("gh-") ? args[2].dropFirst(3) : args[2][...]
+        return args.count == 3 && name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,96}/) != nil
+    }
+    guard args[1] == "install" else { return false }
+
+    // Accept one remote repository and at most one simple tag or commit.
+    var repository: String?
+    var pin: String?
+    var rest = args.dropFirst(2)
+    while let word = rest.popFirst() {
+        if word == "--pin" || word.hasPrefix("--pin=") {
+            guard pin == nil else { return false }
+            pin = word == "--pin" ? rest.popFirst() : String(word.dropFirst(6))
+            guard let pin, pin.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._+-]{0,254}/) != nil else { return false }
+        } else {
+            guard repository == nil,
+                  word.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}\/gh-[A-Za-z0-9][A-Za-z0-9._-]{0,96}/) != nil
+            else { return false }
+            repository = word
+        }
+    }
+    return repository != nil
+}
+
 private func ghRequestClassification(_ args: [String]) -> SecretGateRequestClassification {
     if ghRequestIsSecretDump(args) { return .secretDump }
     if ghRequestIsReadOnly(args) { return .readOnly }
     if ghRequestIsLocalWrite(args) { return .localWrite }
+    if ghExtensionSystemWrite(args) { return .mutating }
     let words = ghCommandWords(args)
     guard let command = words.first.map(ghCanonicalCommand) else { return .unknown }
     if command == "api" { return .mutating }
@@ -19860,6 +19897,30 @@ private func runStandaloneLauncherSelfCheck() -> Int32 {
 }
 
 private func runGhReadOnlySelfCheck() -> Int32 {
+    let gate = SecretGate(id: "gh", keyPatterns: ["GH_TOKEN_*"], routes: [], defaultProtection: .noAccess, appPolicies: [])
+    for group in ["extension", "extensions", "ext"] {
+        for args in [
+            [group, "install", "github/gh-actions-lock", "--pin", "v0.5.1"],
+            [group, "install", "owner/gh-example"],
+            [group, "install", "--pin=abc123", "owner/gh-example"],
+            [group, "install", "owner/gh-example", "--pin=abc123"],
+            [group, "install", "--pin", "v1.0", "owner/gh-example"],
+            [group, "upgrade", "example"], [group, "upgrade", "gh-example"],
+        ] {
+            let risk = ghRequestClassification(args)
+            guard risk == .mutating, !SecretGateProtection.readOnlyAndLocalWrites.allows(risk),
+                  SecretGateProtection.fullExceptSecretDumps.allows(risk),
+                  !gate.denies(risk, at: .unknownOnly), !gate.denies(risk, at: .fullIncludingSecretDumps),
+                  gate.denies(risk, at: .fullExceptSecretDumps)
+            else { return 1 }
+        }
+    }
+    for group in ["alias", "extension", "extensions", "ext"] {
+        for verb in ["list", "ls"] {
+            guard ghRequestClassification([group, verb]) == .readOnly else { return 1 }
+        }
+    }
+
     let disclosures = [
         ["auth", "git-credential", "get"],
         ["auth", "git-credential", "--", "get"],
@@ -19889,6 +19950,18 @@ private func runGhReadOnlySelfCheck() -> Int32 {
     // Aliases can expand to auth token or git-credential without changing argv.
     // Case variants are distinct alias names in gh, not builtin commands.
     let unknown = [
+        ["extension"], ["extension", "exec", "example"], ["example", "list"],
+        ["extension", "custom"], ["alias", "custom"], ["alias", "set", "x", "auth token"],
+        ["alias", "list", "--"], ["ext", "ls", "extra"], ["EXT", "list"], ["extension", "INSTALL", "owner/gh-x"],
+        ["--repo", "owner/repo", "extension", "list"], ["extension", "--", "list"],
+        ["extension", "install"], ["extension", "install", "."], ["extension", "install", "owner/repo"],
+        ["extension", "install", "https://example.com/owner/gh-x"], ["extension", "install", "owner/gh-x", "extra"],
+        ["extension", "install", "owner/gh-x", "--pin"], ["extension", "install", "owner/gh-x", "--pin="],
+        ["extension", "install", "owner/gh-x", "--pin", "--force"],
+        ["extension", "install", "owner/gh-x", "--pin=v1", "--pin=v2"],
+        ["extension", "install", "owner/gh-x", "--force"], ["extension", "install", "--", "owner/gh-x"],
+        ["extension", "upgrade", "--all"], ["extension", "upgrade", "gh-"],
+        ["extension", "upgrade", "example", "--force"], ["extension", "upgrade", "example", "other"],
         [], ["--"], ["-R"], ["--hostname"],
         ["credential-alias"], ["auth", "credential-alias"],
         ["repo", "credential-alias"], ["search", "credential-alias"],
