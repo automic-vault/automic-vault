@@ -128,8 +128,9 @@ root-owned bundle. Its native entry point is both Gate Client and Target;
 ordinary Python interpreters cannot access its custody operations. User OAuth
 login, credential loading, refresh-token replacement, and logout use AV custody.
 Access tokens remain in memory, and legacy credential-file generation and ADC
-export are disabled. Global Values only are supported; every read initially
-classifies as Unknown. Conditional mutations reject stale refresh and logout
+export are disabled. Only Global Values are supported. The gate classifies complete credential-read
+requests under [ADR 0090](adr/0090-gcloud-command-policy.md). Unreviewed
+invocations remain Unknown. Conditional mutations reject stale refresh and logout
 requests. The supported scope and release validation are specified in
 [ADR 0082](adr/0082-gcloud-isotope-custody.md).
 

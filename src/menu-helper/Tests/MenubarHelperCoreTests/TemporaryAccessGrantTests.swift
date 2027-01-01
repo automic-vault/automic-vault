@@ -31,43 +31,43 @@ private func scope(
 
     let agent = AgentTaskContext(provider: .codex, id: codexID)
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .unknown,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: agent
     ) == "10-minute Write Access excludes Unknown operations.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: false,
+        gateID: nil,
         classification: nil,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: agent
     ) == "10-minute Write Access is unavailable at the Direct Secret Gate.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .readOnly,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: agent
     ) == "10-minute Write Access is available only for recognized write operations.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .secretDump,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: agent
     ) == "10-minute Write Access excludes Elevated Secret Application and Secret Disclosure.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .mutating,
         launcherRuntimeProtection: nil,
         agentTaskContext: agent
     ) == "10-minute Write Access requires an eligible Verified Launcher and runtime posture.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .mutating,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: nil
     ) == "10-minute Write Access requires a recognized Codex task or Claude Code session.")
     #expect(temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: true,
+        gateID: "gh",
         classification: .mutating,
         launcherRuntimeProtection: .hardened,
         agentTaskContext: agent
@@ -536,4 +536,18 @@ func malformedMissingOrAmbiguousAgentEnvironmentIsRejected(_ environment: [Strin
     try #require(activationFinished.wait(timeout: .now() + 5) == .success)
     try #require(cancelFinished.wait(timeout: .now() + 5) == .success)
     #expect(controller.snapshots().isEmpty)
+}
+
+@Test func gcloudDoesNotOfferOrHonorTemporaryAccessGrants() {
+    let grant = scope(gateID: "gcloud")
+    #expect(temporaryAccessGrantUnavailableReason(
+        gateID: "gcloud", classification: .mutating, launcherRuntimeProtection: .hardened,
+        agentTaskContext: grant.agentTaskContext
+    ) != nil)
+    for classification in SecretGateRequestClassification.allCases {
+        #expect(!grant.matches(
+            authorizationGateID: "gcloud", launcherDesignatedRequirement: grant.launcherDesignatedRequirement,
+            launcherRuntimeProtection: .hardened, agentTaskContext: grant.agentTaskContext, classification: classification
+        ))
+    }
 }

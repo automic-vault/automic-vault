@@ -73,7 +73,8 @@ public struct TemporaryAccessGrantScope: Hashable, Sendable {
         agentTaskContext: AgentTaskContext,
         classification: SecretGateRequestClassification
     ) -> Bool {
-        self.authorizationGateID == authorizationGateID
+        authorizationGateID != "gcloud"
+            && self.authorizationGateID == authorizationGateID
             && self.launcherDesignatedRequirement == launcherDesignatedRequirement
             && self.agentTaskContext == agentTaskContext
             && launcherRuntimeProtection.secretGateAdmissionRequirement
@@ -97,13 +98,16 @@ public func operationClassificationTitle(
 }
 
 public func temporaryAccessGrantUnavailableReason(
-    hasToolSpecificGate: Bool,
+    gateID: String?,
     classification: SecretGateRequestClassification?,
     launcherRuntimeProtection: LauncherRuntimeProtection?,
     agentTaskContext: AgentTaskContext?
 ) -> String? {
-    guard hasToolSpecificGate else {
+    guard let gateID else {
         return "10-minute Write Access is unavailable at the Direct Secret Gate."
+    }
+    guard gateID != "gcloud" else {
+        return "10-minute Write Access is unavailable for gcloud."
     }
     guard let classification else {
         return "10-minute Write Access is unavailable because this operation could not be classified."

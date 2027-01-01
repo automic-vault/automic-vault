@@ -3769,7 +3769,7 @@ private func temporaryAccessGrantCandidate(
     agentTaskContext: AgentTaskContext?
 ) -> TemporaryAccessGrantCandidate? {
     guard temporaryAccessGrantUnavailableReason(
-        hasToolSpecificGate: gate != nil,
+        gateID: gate?.id,
         classification: classification,
         launcherRuntimeProtection: launcher?.runtimeProtection,
         agentTaskContext: agentTaskContext
@@ -5803,7 +5803,7 @@ private final class ApprovalServer: @unchecked Sendable {
         let temporaryGrantUnavailableReason = scriptAuthority.hasEmptyCapabilityCeiling
             ? "Script authority in this execution blocks automatic access."
             : temporaryAccessGrantUnavailableReason(
-                hasToolSpecificGate: configuredGate != nil,
+                gateID: configuredGate?.id,
                 classification: classification,
                 launcherRuntimeProtection: launcher?.runtimeProtection,
                 agentTaskContext: currentAgentTaskContext
@@ -11022,7 +11022,11 @@ private func classifySecretGateRequest(
         return .mutating
     case "gpg-signing":
         return .localWrite
-    case "wrangler", "gcloud":
+    case "gcloud":
+        guard request.op == "keys", request.tool == "gcloud",
+              request.keys.count == 1, isGcloudCredentialKey(request.keys[0]) else { return .unknown }
+        return gcloudRequestClassification(request.args)
+    case "wrangler":
         return .unknown
     case "gh":
         return request.credentialParent?.gitContext?.registration.operation.classification ?? ghRequestClassification(request.args)
@@ -17576,6 +17580,13 @@ private func runApprovalSelfCheck() -> Int32 {
             detail: nil
         )
     }
+    func gcloudRequest(_ args: [String], op: String = "keys") -> ApprovalRequest {
+        ApprovalRequest(
+            op: op, keys: ["GCLOUD_AUTH_614062"], target: "/opt/av/gcloud/Gcloud.app/Contents/MacOS/gcloud",
+            args: args, cwd: "/tmp", replaceExistingEnv: true, allowMissingKeys: false,
+            envConflicts: [], shebangScript: nil, scriptData: nil, tool: "gcloud", title: nil, detail: nil
+        )
+    }
     let readOnlyGh = ghRequest()
     let blockedRequirement = #"identifier "com.openai.codex" and anchor apple generic"#
     let policyGate = SecretGate(
@@ -17745,6 +17756,9 @@ private func runApprovalSelfCheck() -> Int32 {
               descriptors: [ghDescriptor]
           ) == nil,
           classifySecretGateRequest(gateID: "gcloud", request: readOnlyGh) == .unknown,
+          classifySecretGateRequest(gateID: "gcloud", request: gcloudRequest(["projects", "list"])) == .readOnly,
+          classifySecretGateRequest(gateID: "gcloud", request: gcloudRequest(["projects", "list"], op: "gcloud-save")) == .unknown,
+          classifySecretGateRequest(gateID: "wrangler", request: gcloudRequest(["projects", "list"])) == .unknown,
           !SecretGateProtection.fullIncludingSecretDumps.allows(.unknown),
           classifySecretGateRequest(gateID: "gh", request: readOnlyGh) == .readOnly,
           classifySecretGateRequest(gateID: "gh", request: ghRequest(args: ["repo", "delete", "owner/name"])) == .mutating,
@@ -19866,7 +19880,7 @@ private func runGhReadOnlySelfCheck() -> Int32 {
               !SecretGateProtection.fullExceptSecretDumps.allows(classification),
               SecretGateProtection.fullIncludingSecretDumps.allows(classification),
               temporaryAccessGrantUnavailableReason(
-                  hasToolSpecificGate: true, classification: classification,
+                  gateID: "gh", classification: classification,
                   launcherRuntimeProtection: nil, agentTaskContext: nil
               )?.contains("Secret Disclosure") == true
         else { return 1 }
@@ -19893,7 +19907,7 @@ private func runGhReadOnlySelfCheck() -> Int32 {
               !SecretGateProtection.fullExceptSecretDumps.allows(classification),
               !SecretGateProtection.fullIncludingSecretDumps.allows(classification),
               temporaryAccessGrantUnavailableReason(
-                  hasToolSpecificGate: true, classification: classification,
+                  gateID: "gh", classification: classification,
                   launcherRuntimeProtection: nil, agentTaskContext: nil
               )?.contains("Unknown") == true
         else { return 1 }
