@@ -11531,15 +11531,16 @@ private func standardizedPath(_ path: String, cwd: String) -> String {
 }
 
 private func ghRequestIsReadOnly(_ args: [String]) -> Bool {
+    // A case variant can name a user alias. Match the original built-in spelling.
+    if args.count == 2, args[0] == "alias" || ghExtensionGroups.contains(args[0]) {
+        return ghSubcommandIsList(args[1])
+    }
     let words = ghCommandWords(args)
     guard let firstWord = words.first else { return false }
     let command = ghCanonicalCommand(firstWord)
     if words.contains("--show-token") { return false }
     if command == "api" {
         return ghApiRequestClassification(Array(words.dropFirst())) == .readOnly
-    }
-    if command == "alias" || ghExtensionGroups.contains(command) {
-        return args.count == 2 && ghSubcommandIsList(args[1])
     }
     if ["config", "skill"].contains(command) { return false }
     if ["status", "browse"].contains(command) { return true }
@@ -19952,7 +19953,8 @@ private func runGhReadOnlySelfCheck() -> Int32 {
     let unknown = [
         ["extension"], ["extension", "exec", "example"], ["example", "list"],
         ["extension", "custom"], ["alias", "custom"], ["alias", "set", "x", "auth token"],
-        ["alias", "list", "--"], ["ext", "ls", "extra"], ["EXT", "list"], ["extension", "INSTALL", "owner/gh-x"],
+        ["extension", "LIST"], ["alias", "LS"], ["ALIAS", "list"], ["EXT", "list"],
+        ["alias", "list", "--"], ["ext", "ls", "extra"], ["extension", "INSTALL", "owner/gh-x"],
         ["--repo", "owner/repo", "extension", "list"], ["extension", "--", "list"],
         ["extension", "install"], ["extension", "install", "."], ["extension", "install", "owner/repo"],
         ["extension", "install", "https://example.com/owner/gh-x"], ["extension", "install", "owner/gh-x", "extra"],
