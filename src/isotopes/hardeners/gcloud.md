@@ -11,6 +11,8 @@ access tokens stay in process memory. Installing the Isotope does not remove
 credentials left by another gcloud installation or Application Default Credentials.
 
 Read Only covers reviewed inventory commands such as `gcloud projects list`.
+For VM names use `gcloud compute instances list --format='value(name)'` so saved
+output settings cannot expose instance metadata.
 Write Access also covers reviewed changes such as `gcloud projects delete ID`.
 Reading a Secret Manager value or printing an access token requires Secret
 Disclosure permission or Approval. Unrecognized forms require Approval unless

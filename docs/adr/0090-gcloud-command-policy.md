@@ -19,8 +19,13 @@ Read Only. For example, `services api-keys get-key-string` returns a credential.
 
 - Read Only covers reviewed inventory and metadata requests. A list can still
   return private resource information. Allow output formats only on the reviewed
-  commands and only with the listed values.
-- Write Access also covers the listed changes to projects, services, instances,
+  commands and only with the listed values. Treat bare invocations as capable
+  of returning full resources because the Isotope accepts saved `core/format`
+  and `core/default_format` settings. Instance, Cloud Run service, function and
+  cluster lists require an explicit `--format=value(name)` to override these
+  settings. Leave instance lifecycle operations Unknown because starting an
+  instance can also return its full resource.
+- Write Access also covers the listed changes to projects, services,
   Secrets in Google Secret Manager and Google OAuth revocation. Existing
   Launcher policies apply to newly recognized operations.
 - Secret Disclosure covers reviewed credential outputs, including access to a

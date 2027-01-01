@@ -7,16 +7,21 @@ public func gcloudRequestClassification(_ args: [String]) -> SecretGateRequestCl
           args.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 270 && $0.utf8.allSatisfy { $0 < 128 } })
     else { return .unknown }
 
-    let words = args.prefix { !$0.hasPrefix("-") }
+    let words = Array(args.prefix { !$0.hasPrefix("-") })
     let options = args.dropFirst(words.count)
-    switch Array(words) {
+    switch words {
     case ["projects", "list"], ["compute", "regions", "list"], ["compute", "zones", "list"],
-         ["compute", "instances", "list"], ["compute", "networks", "list"],
+         ["compute", "networks", "list"],
          ["compute", "networks", "subnets", "list"], ["iam", "service-accounts", "list"],
-         ["run", "services", "list"], ["services", "list"]:
-        return gcloudListOptions(options, command: Array(words)) ? .readOnly : .unknown
-    case ["storage", "buckets", "list"], ["functions", "list"], ["container", "clusters", "list"],
-         ["secrets", "list"]:
+         ["services", "list"]:
+        return gcloudListOptions(options, command: words, namesOnly: false) ? .readOnly : .unknown
+    case ["compute", "instances", "list"], ["run", "services", "list"]:
+        // core/format can expose metadata or environment variables. An explicit
+        // --format overrides both core/format and core/default_format in 594.0.1.
+        return gcloudListOptions(options, command: words, namesOnly: true) ? .readOnly : .unknown
+    case ["functions", "list"], ["container", "clusters", "list"]:
+        return options == ["--format=value(name)"] || options == ["--format", "value(name)"] ? .readOnly : .unknown
+    case ["storage", "buckets", "list"], ["secrets", "list"]:
         return options.isEmpty ? .readOnly : .unknown
     case ["auth", "revoke"]:
         return options.isEmpty ? .mutating : .unknown
@@ -41,8 +46,6 @@ public func gcloudRequestClassification(_ args: [String]) -> SecretGateRequestCl
 
     guard options.count == 2, let value = options.last, gcloudIdentifier(value) else { return .unknown }
     switch Array(words.dropLast()) {
-    case ["compute", "instances", "start"], ["compute", "instances", "stop"]:
-        return options.first == "--zone" ? .mutating : .unknown
     case ["container", "clusters", "get-credentials"]:
         return options.first == "--region" || options.first == "--zone" ? .secretDump : .unknown
     case ["secrets", "versions", "access"]:
@@ -60,7 +63,7 @@ private func gcloudNumber(_ value: String) -> Bool {
     value.wholeMatch(of: /[0-9]{1,16}/) != nil
 }
 
-private func gcloudListOptions(_ options: ArraySlice<String>, command: [String]) -> Bool {
+private func gcloudListOptions(_ options: ArraySlice<String>, command: [String], namesOnly: Bool) -> Bool {
     var rest = options
     var seen = Set<String>()
     while let argument = rest.popFirst() {
@@ -77,6 +80,10 @@ private func gcloudListOptions(_ options: ArraySlice<String>, command: [String])
             guard name != "--page-size" || command != ["iam", "service-accounts", "list"],
                   gcloudNumber(value) else { return false }
         case "--format":
+            if namesOnly {
+                guard value == "value(name)" else { return false }
+                continue
+            }
             guard [["projects", "list"], ["compute", "zones", "list"], ["compute", "regions", "list"],
                    ["services", "list"]].contains(command) else { return false }
             guard ["json", "yaml", "table", "text"].contains(value)
@@ -86,5 +93,5 @@ private func gcloudListOptions(_ options: ArraySlice<String>, command: [String])
             return false
         }
     }
-    return true
+    return !namesOnly || seen.contains("--format")
 }
