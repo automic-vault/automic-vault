@@ -151,8 +151,8 @@ fn release_builds_are_actions_only_and_fail_closed() {
 # policies:\n\
 #   gh: write\n\
 #   aws: write\n\
-#   gpg-signing: local-write\n\
-#   git-ssh: write\n\
+#   gpg: sign\n\
+#   git-ssh: push\n\
 # ---\n"
     ));
     assert!(!PUBLISH_SCRIPT.contains("APPLE_PASSWORD"));
